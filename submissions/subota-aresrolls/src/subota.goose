@@ -1,0 +1,61 @@
+import std;
+import os;
+import shim;
+import rules;
+import worker;
+
+let DEFAULT_PORT = 7000;
+let DEFAULT_SEED = 42;
+let DEFAULT_WORKERS = 8;
+let TERRAIN_FILE = "terrain.txt";
+
+fn text_setting(name: const u8[:], fallback: const u8[:]) -> u8[>..] {
+    var value: u8[>..] = [];
+    if !env(name, value) || trim(value).len == 0 {
+        value.clear();
+        value.append(fallback);
+    }
+    return value;
+}
+
+fn number_setting(name: const u8[:], fallback: i64) -> i64 {
+    var text: u8[>..] = [];
+    guard env(name, text) else { return fallback; }
+    let value, parsed = parse_int(trim(text));
+    if parsed { value } else { fallback }
+}
+
+fn seed_setting(name: const u8[:], fallback: u64) -> u64 {
+    var text: u8[>..] = [];
+    guard env(name, text) else { return fallback; }
+    let value, parsed = parse_uint(trim(text));
+    if parsed { value } else { fallback }
+}
+
+fn fail(message: const u8[:]) {
+    write_stderr(str("subota: ", message, "\n"));
+    exit(1);
+}
+
+fn main() {
+    let port = number_setting("PORT", DEFAULT_PORT);
+    let workers = clamp(number_setting("SUBOTA_WORKERS", min(DEFAULT_WORKERS, hardware_threads())), 1, worker::WORKER_LIMIT);
+    worker::settings = worker::Settings {
+        workers: workers,
+        seed: seed_setting("HOTSPOT_SEED", DEFAULT_SEED),
+        pin: number_setting("SUBOTA_PIN", 0) != 0,
+        report: number_setting("SUBOTA_REPORT", 1) != 0,
+    };
+    let terrain_path = text_setting("SUBOTA_TERRAIN", TERRAIN_FILE);
+    let fault = rules::load_terrain(worker::terrain, terrain_path);
+    if fault != rules::TerrainFault.None { fail(str("terrain file ", terrain_path, " is not a valid map: ", fault)); }
+    if !shim::net_open(port, worker::SOCKET_COUNT, workers) { fail(str("cannot bind UDP ports ", port, "..", port + worker::SOCKET_COUNT - 1)); }
+    var threads: i64[>..] = [];
+    for index in workers { threads.push(thread_spawn(worker::run, index)); }
+    for index in workers { qget<worker::Ready>(); }
+    shim::clock_start();
+    for index in workers { qput(worker::Start { workers: workers }); }
+    write_stderr(str("subota: ", workers, " workers on UDP ", port, "..", port + worker::SOCKET_COUNT - 1,
+        ", seed ", worker::settings.seed, ", terrain ", if worker::terrain.open { "open" } else { "from file" }, "\n"));
+    for id in threads { thread_wait(id); }
+}

@@ -4,7 +4,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 
 CC_BASE="${SUBOTA_CC:-cc}"
-CC_FLAGS="${SUBOTA_CFLAGS:--O3 -march=native}"
+CC_FLAGS="${SUBOTA_CFLAGS:--O3}"
 
 mkdir -p .build
 printf '#!/bin/sh\nexec %s "$@" %s\n' "$CC_BASE" "$CC_FLAGS" > .build/subota-cc

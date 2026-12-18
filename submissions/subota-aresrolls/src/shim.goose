@@ -1,4 +1,5 @@
 namespace shim;
+import row;
 
 let MAX_SOCKETS = 16;
 let MAX_WORKERS = 16;
@@ -14,7 +15,7 @@ struct RecvMeta { addr: u32, port: u16, len: u16 }
 
 struct SendMsg { addr: u32, port: u16, seg: u16, off: u32, len: u32 }
 
-struct Row { id: u32, x: f32, y: f32, flags: u8 }
+type Row = board::Row;
 
 struct Stats {
     datagrams_received: u64,

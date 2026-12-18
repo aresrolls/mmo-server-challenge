@@ -1,6 +1,7 @@
 namespace vis;
 import std;
 import math;
+import row;
 
 let WORLD_SIZE = 10000;
 let CELL_SIZE = 32;
@@ -30,7 +31,7 @@ let ABSENT_THRESHOLD = 1.0e14;
 let LOOSE_CAPACITY = ROW_CAPACITY;
 let DEPARTED_CAPACITY = SURVEY_PERIOD * ROW_CAPACITY;
 
-struct Row { id: u32, x: f32, y: f32, flags: u8 }
+type Row = board::Row;
 
 root struct Index {
     epoch:             i64      = -1,
