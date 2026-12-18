@@ -1,0 +1,11 @@
+.build/
+src/subota
+src/test_*
+!src/test_*.goose
+!src/test_*.build
+!src/test_*.c
+src/*.o
+src/*.obj
+src/*.gen.c
+src/*.debug.json
+*.log
