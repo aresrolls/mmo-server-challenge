@@ -64,6 +64,15 @@
 
   const mutants = ['Bristleback Boar', 'Pale Elk', 'Root Tangle', 'Marsh Lantern', 'Hollow Stork', 'Rust Hound', 'Velvet Catfish', 'Thornback Hare', 'Moss Ox', 'Glass Heron'];
 
+  const siteAxis = [500, 3500, 6500, 9500];
+  const siteNames = [
+    'Vovcha Balka', 'Sukhyi Yar', 'Bila Luka', 'Kamianyi Brid',
+    'Chorna Vilkha', 'Staryi Rynok', 'Tykhe Pole', 'Zhuravlyna Hat',
+    'Rudyi Kut', 'Mokryi Luh', 'Dovha Nyva', 'Vedmezha Nora',
+    'Pusta Hreblia', 'Solonets', 'Lysa Kopytsia', 'Kryva Verba'
+  ];
+  const sites = siteNames.map((name, i) => ({ name, no: i + 1, x: siteAxis[i % 4], y: siteAxis[i >> 2], half: 50 }));
+
   const rules = {
     world: 10000,
     speed: 100,
@@ -114,5 +123,5 @@
   }
 
   window.Subota = window.Subota || {};
-  window.Subota.data = { brigades, tiers, specimens, tierBase, total, titles, gear, notices, mutants, rules, popcount, titleFor, nextTitle, bookIndex, specimenName };
+  window.Subota.data = { brigades, tiers, specimens, tierBase, total, titles, gear, notices, mutants, sites, rules, popcount, titleFor, nextTitle, bookIndex, specimenName };
 })();

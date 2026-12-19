@@ -37,6 +37,8 @@
     { name: 'Lisove', x: 8800, y: 5250 }
   ];
 
+  const sites = window.Subota.data.sites;
+
   const landmarks = [
     { name: 'the Reactor', x: 5200, y: 4820, r: 650 },
     { name: 'the Red Forest', x: redForest.x, y: redForest.y, r: 800 },
@@ -561,6 +563,33 @@
       ctx.setLineDash([10, 6]);
       ctx.strokeRect(0, 0, SIZE, SIZE);
       ctx.setLineDash([]);
+    }
+  }
+
+  function drawSites(ctx, x0, y0, x1, y1, px) {
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '700 7px monospace';
+    for (const s of sites) {
+      const h = s.half;
+      if (s.x + h < x0 - 30 || s.x - h > x1 + 30 || s.y + h < y0 - 30 || s.y - h > y1 + 30) continue;
+      ctx.fillStyle = 'rgba(166,255,92,0.06)';
+      ctx.fillRect(s.x - h, s.y - h, h * 2, h * 2);
+      ctx.strokeStyle = 'rgba(232,224,196,0.55)';
+      ctx.lineWidth = Math.max(px, 1.2);
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(s.x - h, s.y - h, h * 2, h * 2);
+      ctx.setLineDash([]);
+      for (let k = 0; k < 4; k++) {
+        const cx = s.x + (k & 1 ? h : -h);
+        const cy = s.y + (k & 2 ? h : -h);
+        ctx.fillStyle = '#d8d2bc';
+        ctx.fillRect(cx - 2, cy - 2, 4, 4);
+        ctx.fillStyle = '#b5442e';
+        ctx.fillRect(cx - 2, cy - 2, 4, 2);
+      }
+      ctx.fillStyle = 'rgba(232,224,196,0.7)';
+      ctx.fillText('PLOT ' + String(s.no).padStart(2, '0') + ' ' + s.name.toUpperCase(), s.x - h, s.y - h - 3);
     }
   }
 
@@ -1127,6 +1156,7 @@
     drawRoads(ctx, x0, y0, x1, y1);
     if (riverNear) drawBridges(ctx, x0, y0, x1, y1);
     drawGrid(ctx, x0, y0, x1, y1, px);
+    drawSites(ctx, x0, y0, x1, y1, px);
     for (; i < frameItems.length && frameItems[i].z < 4; i++) drawItem(ctx, frameItems[i], t);
     drawTrees(ctx, x0, y0, x1, y1);
     for (; i < frameItems.length; i++) drawItem(ctx, frameItems[i], t);
@@ -1139,6 +1169,9 @@
   }
 
   function landmarkNear(x, y) {
+    for (const s of sites) {
+      if (Math.abs(s.x - x) <= s.half + 25 && Math.abs(s.y - y) <= s.half + 25) return 'the ' + s.name + ' plot';
+    }
     let best = null;
     let bd = 1e9;
     for (const l of landmarks) {
@@ -1200,6 +1233,9 @@
     g.fillRect((reactor.x0 + 380) * k - 1, (reactor.y0 + 62) * k - 1, 3, 3);
     g.fillStyle = '#8d7a5c';
     for (const v of villages) g.fillRect(v.x * k - 1.5, v.y * k - 1.5, 3, 3);
+    g.strokeStyle = 'rgba(232,224,196,0.75)';
+    g.lineWidth = 1;
+    for (const s of sites) g.strokeRect(Math.round(s.x * k) - 2.5, Math.round(s.y * k) - 2.5, 5, 5);
     g.strokeStyle = 'rgba(232,224,196,0.14)';
     g.lineWidth = 1;
     g.beginPath();

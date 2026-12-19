@@ -53,8 +53,32 @@ connection in the same way. The server has no notion of what kind of client is c
   `src/subota`. `src/shim.c` (C, Linux) is linked in for `recvmmsg`/`sendmmsg`, UDP GSO, the
   tick clock, the cross-thread board, bus and name directory, and counters.
 - Client: plain HTML and JavaScript in `web/`, no build step.
-- No terrain file is shipped: the world is the open 10,000 x 10,000 map with a single layer.
-  Players spawn at uniformly random coordinates over the whole map. Nothing is locked.
+- Map: `terrain.txt`. It has no walls and no blocked cells; every cell can be walked, and
+  players spawn at uniformly random coordinates over the whole map. The mutant appears only
+  at 16 fixed sites (see "The map" below).
+
+## The map
+
+`terrain.txt` allows layer 0 in every cell, so nothing blocks movement. Sixteen survey plots,
+each 4 x 4 cells (100 x 100 units), sit on a 4 x 4 grid at x and y of 500, 3,500, 6,500 and
+9,500. Only those cells also allow layer 1, and the header (`free 3`, `hotspot 2`) restricts
+the hotspot to them. Layer 1 has no meaning in the game and no layer is locked. The client
+draws the plots and names them (`web/data.js`); the names are invented.
+
+This is a deliberate crowd-shaping choice, not scenery. The plots are 3,000 units apart, the
+length of the hotspot's jump, so every jump goes from one plot to a neighbouring one along
+the x or the y axis. A travelling crowd that follows a grid path towards the hotspot circle
+converges on one point of the circle when the jump is diagonal; on an axis-aligned jump most
+of it walks in parallel lanes instead. Fewer players are in view of each other during the
+walk, so the server sends fewer position records. The effect is measured under
+"Measurements". The crowd still reaches the mutant, and at rest it is as dense as on the
+open map.
+
+The first position of a run is drawn uniformly over the map and so seldom lands on a plot
+within the 1,000 tries; it is then snapped to the nearest plot cell, as the core rules
+prescribe. Over 41 seeds and 300 jumps each, every position was on a plot, every jump was
+between neighbouring plots (2,900 to 3,000 units), 11 of the 41 starting positions were
+snapped and no later jump was.
 
 ## Architecture
 
@@ -232,5 +256,25 @@ between two runs of the same build by more than they differ between builds. The 
 received about 12% more datagrams with the game: every reliable game frame (`SAMPLE`,
 `ANNOUNCE`, `ROUND`, `PROFILE`) is acknowledged by its receiver.
 
-The conformance check (`tide-bot --mode check --count 200 --secs 120`) passes with 4 workers
-on the open map.
+The table above was measured on the open map, before `terrain.txt` was added.
+
+**The map's effect on traffic.** Same VM, 3 workers, `tide-bot --mode hold --count 3000
+--secs 240`, once with `terrain.txt` and once with `SUBOTA_TERRAIN` pointing at a missing
+file (the open map), one run each. The figures are the server's own count of bytes sent,
+reported every 100 ticks, over ticks 2,800 to 7,200; "standing" is the level between
+migrations, "peak" the highest report during each of the three migrations in that span.
+
+| Seed | Map | Result | standing KB/s | migration peaks KB/s | mean KB/s | bytes/player/s |
+|---|---|---|---|---|---|---|
+| 42 | open | PASS | 30,000 to 31,000 | 79,657, 91,296, 78,957 | 41,732 | 12,976 |
+| 42 | 16 sites | PASS | 29,500 | 44,031, 52,837, 47,119 | 31,675 | 9,271 |
+| 7 | open | PASS | 30,000 | 62,492, 47,373, 92,388 | 35,673 | 10,464 |
+| 7 | 16 sites | PASS | 28,500 to 29,600 | 41,719, 48,164, 49,719 | 31,055 | 9,175 |
+
+Standing traffic is unchanged. Traffic still rises during each migration and peaks as the
+crowd arrives, at 42,000 to 53,000 KB/s instead of up to 92,000. In all four runs at least
+99% of the chasing bots were within 1.5 radii of the mutant before each jump after the
+first (80% to 91% before the first).
+
+The conformance check (`tide-bot --mode check --count 200 --secs 120 --terrain terrain.txt`)
+passes with 4 workers.
