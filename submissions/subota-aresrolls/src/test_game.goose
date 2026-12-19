@@ -31,6 +31,7 @@ fn test_constants() {
     check(play::OP_CHAT >= wire::EXTENSION_FIRST && play::OP_NOTICE <= wire::EXTENSION_LAST, "opcodes are extensions");
     check(play::DOSE_GAIN[0] == 10 && play::DOSE_GAIN[1] == 7 && play::DOSE_GAIN[2] == 5 && play::DOSE_GAIN[3] == 3, "dose gain per gear tier");
     check(play::DOSE_DRAIN == 5 && play::DOSE_MAX == 10000 && play::DOSE_SICK == 8000 && play::SICK_TICKS == 200, "dose limits");
+    check(play::DOSE_RECOVER == 2500 && play::DOSE_RECOVER == play::DOSE_GLOW_FAINT && play::CURE_DOSE >= play::DOSE_RECOVER, "sickness passes where the glow ends, and a cure leaves the dose above that");
     check(play::GEAR_PRICES[1] == 100 && play::GEAR_PRICES[2] == 500 && play::GEAR_PRICES[3] == 2500, "gear prices");
     check(play::CURE_PRICE == 50 && play::CURE_DOSE == 4000, "cure price and dose");
     check(play::CHAT_BYTES_MAX == 80 && play::CHAT_COOLDOWN_TICKS == 40 && play::CHAT_RANGE == 150.0, "chat limits");
@@ -42,7 +43,7 @@ fn test_constants() {
         first += play::SPECIMEN_COUNTS[tier];
     }
     check(consistent && first == play::SPECIMEN_TOTAL && first == 28 && play::TIER_COUNT == 6, "specimen offsets are the prefix sums of 8 6 5 4 3 2");
-    check(play::BUS_ROUND_MAX == 96 && play::BUS_CHAT_MAX == 96 && play::BUS_FIND_MAX == 26, "bus record size limits");
+    check(play::BUS_ROUND_MAX == 128 && play::BUS_CHAT_MAX == 96 && play::BUS_FIND_MAX == 26, "bus record size limits");
 }
 
 fn test_dose() {
@@ -115,6 +116,178 @@ fn test_sickness() {
     stand(edge, false, 99);
     check(edge.hot_ticks == 199 && !edge.sick && edge.dose == 9505, "draining above 8000 keeps counting");
     check(stand(edge, false, 1) == 1, "sick outside the radius while the dose stays at or above 8000");
+}
+
+fn test_recovery() {
+    var camper = play::enroll(0);
+    stand(camper, true, 999);
+    check(camper.sick && camper.dose == 9990, "camper is sick after 999 ticks inside");
+    var turns = 0;
+    for tick in 5000 {
+        if play::expose(camper, true) { turns += 1; }
+    }
+    check(camper.sick && turns == 0 && camper.dose == 10000, "sickness never passes inside the radius");
+
+    var recovered_at = -1;
+    for tick in 1500 {
+        if play::expose(camper, false) && recovered_at < 0 { recovered_at = tick + 1; }
+    }
+    check(recovered_at < 0 && camper.sick && camper.dose == 2500, "still sick after 1500 ticks outside, at exactly 2500");
+    check(play::flags(camper) & play::FLAG_SICK != 0 && (play::flags(camper) >> 5) & 3 == 1, "a sick player always glows");
+    check(play::expose(camper, false) && !camper.sick && camper.dose == 2495, "sickness passes on the first tick below 2500, the 1501st outside from a full dose");
+    check(play::flags(camper) == 0 && camper.hot_ticks == 0 && play::sick_countdown(camper) == 0, "a recovered player shows neither sickness nor glow");
+    check(!play::expose(camper, false) && !camper.sick, "recovery is reported once");
+    check(play::cure(camper) == play::NOTICE_NOT_SICK, "nothing to cure after recovering");
+
+    camper.dose = 2495;
+    check(stand(camper, true, 2000) == 750, "falls sick again: 551 ticks back to 8005 then 199 more");
+
+    var visitor = play::enroll(0);
+    stand(visitor, true, 999);
+    stand(visitor, false, 1000);
+    check(visitor.sick && visitor.dose == 4990, "1000 ticks outside are not enough");
+    turns = 0;
+    for tick in 300 {
+        if play::expose(visitor, true) { turns += 1; }
+    }
+    check(visitor.sick && turns == 0 && visitor.dose == 7990, "coming back early keeps the sickness and reports nothing");
+
+    var patient = play::enroll(0);
+    stand(patient, true, 999);
+    patient.wallet = 60;
+    let before, halved = play::collect(patient, 3, 0);
+    check(halved == 50, "sick pay is halved");
+    stand(patient, false, 1498);
+    let waiting, still_halved = play::collect(patient, 3, 0);
+    check(patient.sick && still_halved == 50, "pay stays halved until the sickness passes");
+    stand(patient, false, 1);
+    let after, full = play::collect(patient, 3, 0);
+    check(!patient.sick && full == 100 && patient.wallet == 260, "pay is whole again after recovering without treatment, and the wallet was never charged");
+
+    var buyer = play::enroll(0);
+    stand(buyer, true, 999);
+    buyer.wallet = 50;
+    check(play::cure(buyer) == play::NOTICE_NONE && !buyer.sick && buyer.dose == 4000 && buyer.wallet == 0, "treatment still works at once");
+    check(!play::expose(buyer, false) && !buyer.sick && buyer.dose == 3995, "a treated player is not reported as recovering");
+
+    var darter = play::enroll(0);
+    var darter_sick = false;
+    var darter_peak: u16 = 0;
+    for visit in 40 {
+        if stand(darter, true, 300) >= 0 { darter_sick = true; }
+        darter_peak = max(darter_peak, darter.dose);
+        if stand(darter, false, 600) >= 0 { darter_sick = true; }
+    }
+    check(!darter_sick && darter_peak == 3000 && darter.dose == 0, "15 s in and 30 s out, 40 times: never sick, peak dose 3000");
+
+    var regular = play::enroll(0);
+    var regular_sick_visit = -1;
+    var regular_recoveries = 0;
+    for visit in 12 {
+        if stand(regular, true, 640) >= 0 && regular_sick_visit < 0 { regular_sick_visit = visit; }
+        for tick in 550 {
+            if play::expose(regular, false) && !regular.sick { regular_recoveries += 1; }
+        }
+    }
+    check(regular_sick_visit == 1 && regular.sick && regular_recoveries == 0, "32 s in and 27.5 s out every round: sick in the second visit and never recovering on such short breaks");
+    for tick in 1750 {
+        if play::expose(regular, false) && !regular.sick { regular_recoveries += 1; }
+    }
+    check(!regular.sick && regular_recoveries == 1, "skipping one round is break enough to recover");
+
+    var geared = play::enroll(0);
+    geared.gear = 3;
+    stand(geared, true, 3366);
+    check(geared.sick && geared.dose == 10000, "tier 3 gear falls sick too in the end");
+    check(stand(geared, false, 1501) == 1501 && !geared.sick, "gear does not change the recovery");
+}
+
+fn spread(members: u32[8]) -> u32 {
+    var low = members[0];
+    var high = members[0];
+    for count in members {
+        low = min(low, count);
+        high = max(high, count);
+    }
+    return high - low;
+}
+
+fn test_brigades() {
+    let empty: u32[8] = [0; 8];
+    check(play::smallest_brigade(empty, 0) == 0 && play::smallest_brigade(empty, 3) == 3 && play::smallest_brigade(empty, 7) == 7, "empty brigades: the worker's first brigade");
+    check(play::smallest_brigade(empty, 11) == 3, "first brigade wraps into 0..7");
+    let one_low: u32[8] = [5, 5, 4, 5, 5, 5, 5, 5];
+    check(play::smallest_brigade(one_low, 0) == 2 && play::smallest_brigade(one_low, 3) == 2 && play::smallest_brigade(one_low, 2) == 2, "the single smallest brigade from any start");
+    let two_low: u32[8] = [5, 4, 5, 5, 5, 5, 4, 5];
+    check(play::smallest_brigade(two_low, 0) == 1 && play::smallest_brigade(two_low, 2) == 6 && play::smallest_brigade(two_low, 6) == 6 && play::smallest_brigade(two_low, 7) == 1,
+          "ties go to the first one at or after the worker's first brigade, wrapping");
+
+    var members: u32[8] = [0; 8];
+    var order: u8[..8] = [];
+    for join in 8 {
+        let brigade = play::smallest_brigade(members, 3);
+        members[brigade] += 1;
+        order.push('0' + brigade);
+    }
+    check(order == "34567012", "eight joins fill eight brigades in order from the first");
+    for join in 792 { members[play::smallest_brigade(members, 3)] += 1; }
+    var level = true;
+    for count in members {
+        if count != 100 { level = false; }
+    }
+    check(level, "800 joins give 100 members each");
+
+    members[5] -= 40;
+    members[1] -= 7;
+    var into_five = 0;
+    for join in 33 {
+        let brigade = play::smallest_brigade(members, 3);
+        if brigade == 5 { into_five += 1; }
+        members[brigade] += 1;
+    }
+    check(into_five == 33 && members[5] == 93 && members[1] == 93, "after 40 leave one brigade and 7 another, the next 33 joins all go to the smallest");
+    for join in 14 { members[play::smallest_brigade(members, 3)] += 1; }
+    level = true;
+    for count in members {
+        if count != 100 { level = false; }
+    }
+    check(level, "14 more joins level every brigade again");
+
+    var dealt: u32[8] = [100; 8];
+    var dealt_next = 0;
+    var worst: u32 = 0;
+    var dealt_worst: u32 = 0;
+    var generator = rules::SplitMix { 2026 };
+    for step in 20000 {
+        let leaver = mul_hi(rules::next_u64(generator), 8);
+        if members[leaver] > 0 { members[leaver] -= 1; }
+        members[play::smallest_brigade(members, 3)] += 1;
+        if dealt[leaver] > 0 { dealt[leaver] -= 1; }
+        dealt[dealt_next % 8] += 1;
+        dealt_next += 1;
+        worst = max(worst, spread(members));
+        dealt_worst = max(dealt_worst, spread(dealt));
+    }
+    check(worst == 0 && dealt_worst >= 20, str("20000 leave-then-join steps keep the sizes level, where dealing in turn spread them by ", dealt_worst));
+
+    var always_smallest = true;
+    var final_spread: u32 = 0;
+    for step in 20000 {
+        let draw = rules::next_u64(generator);
+        let pick = mul_hi(draw, 8);
+        if draw & 1 == 0 {
+            if members[pick] > 0 { members[pick] -= 1; }
+        } else {
+            let brigade = play::smallest_brigade(members, 3);
+            for count in members {
+                if count < members[brigade] { always_smallest = false; }
+            }
+            members[brigade] += 1;
+        }
+    }
+    for join in 800 { members[play::smallest_brigade(members, 3)] += 1; }
+    final_spread = spread(members);
+    check(always_smallest && final_spread <= 1, "random leaves and joins: every join goes to a smallest brigade, and joins alone level the sizes again");
 }
 
 fn test_purchases() {
@@ -281,12 +454,16 @@ fn test_frames() {
     check(play::write_announce(out, 0, 0x01020304, "Ana", 5, 1) == 13 && out[..13] == announce, "ANNOUNCE bytes");
 
     var board = play::tally_start(7);
-    for brigade: u64 in 0..play::BRIGADE_COUNT { board.totals[brigade] = 10 * brigade; }
-    board.totals[2] = 0x1FFFFFFFF;
+    for brigade: u64 in 0..play::BRIGADE_COUNT {
+        board.totals[brigade] = 30 * brigade;
+        board.members[brigade] = 3;
+    }
+    board.totals[2] = 0x2FFFFFFFF;
+    board.members[2] = 2;
     play::tally_best(board, 0x00050006, 1234, "Olga");
     let end = play::write_round(out, 0, board, 77);
     check(end == 57 && wire::get_u16(out, 0) == 55 && out[2] == 0xB4 && wire::get_u32(out, 3) == 7, "ROUND header and period");
-    check(wire::get_u32(out, 7) == 0 && wire::get_u32(out, 11) == 10 && wire::get_u32(out, 15) == 0xFFFFFFFF && wire::get_u32(out, 35) == 70, "ROUND totals saturate at u32");
+    check(wire::get_u32(out, 7) == 0 && wire::get_u32(out, 11) == 10 && wire::get_u32(out, 15) == 0xFFFFFFFF && wire::get_u32(out, 35) == 70, "ROUND carries each brigade's average per member, saturated at u32");
     check(out[39] == 2 && wire::get_u32(out, play::ROUND_YOURS_AT) == 77, "ROUND winner and own score");
     check(wire::get_u32(out, 44) == 0x00050006 && wire::get_u32(out, 48) == 1234 && out[52] == 4 && out[53..57] == "Olga", "ROUND best contributor");
     let nobody = play::tally_start(3);
@@ -294,14 +471,39 @@ fn test_frames() {
 }
 
 fn test_rounds() {
-    let none: u64[8] = [0; 8];
-    check(play::winner(none) == 0, "all zero totals: brigade 0");
-    let clear: u64[8] = [1, 2, 3, 99, 5, 6, 7, 8];
-    check(play::winner(clear) == 3, "highest total wins");
-    let tie: u64[8] = [4, 9, 2, 9, 9, 1, 0, 3];
+    var none = play::tally_start(0);
+    check(play::winner(none) == 0 && play::average(none, 0) == 0, "nobody anywhere: brigade 0, average 0");
+    none.totals[4] = 500;
+    check(play::average(none, 4) == 0 && play::winner(none) == 0, "a total without members averages 0");
+    var clear = play::tally_start(0);
+    clear.totals = [1, 2, 3, 99, 5, 6, 7, 8];
+    clear.members = [1; 8];
+    check(play::winner(clear) == 3, "equal sizes: highest total wins");
+    var tie = play::tally_start(0);
+    tie.totals = [4, 9, 2, 9, 9, 1, 0, 3];
+    tie.members = [1; 8];
     check(play::winner(tie) == 1, "lowest index wins a tie");
-    let last: u64[8] = [0, 0, 0, 0, 0, 0, 0, 1];
+    var last = play::tally_start(0);
+    last.totals[7] = 1;
+    last.members[7] = 1;
     check(play::winner(last) == 7, "last brigade can win");
+    var crowd = play::tally_start(0);
+    crowd.totals = [9000, 4000, 0, 0, 0, 0, 0, 0];
+    crowd.members = [30, 10, 5, 0, 0, 0, 0, 0];
+    check(play::average(crowd, 0) == 300 && play::average(crowd, 1) == 400 && play::winner(crowd) == 1, "a small brigade with the better average beats a big one with the bigger total");
+    crowd.totals[2] = 1999;
+    check(play::average(crowd, 2) == 399 && play::winner(crowd) == 1, "averages round down");
+    crowd.totals[2] = 2000;
+    check(play::average(crowd, 2) == 400 && play::winner(crowd) == 1, "equal averages: lowest index");
+    var huge = play::tally_start(0);
+    huge.totals[6] = 0x500000000;
+    huge.members[6] = 4;
+    check(play::average(huge, 6) == 0xFFFFFFFF, "an average saturates at u32");
+    var sheet = play::tally_start(0);
+    play::tally_member(sheet, 3, 120);
+    play::tally_member(sheet, 3, 0);
+    play::tally_member(sheet, 11, 7);
+    check(sheet.totals[3] == 127 && sheet.members[3] == 3 && play::average(sheet, 3) == 42, "members are counted whether or not they scored");
 
     check(play::leads(5, 9, 0, 0) && !play::leads(0, 9, 0, 0), "a score beats nobody, zero does not");
     check(play::leads(6, 9, 5, 1) && !play::leads(4, 1, 5, 9), "higher score leads whatever the id");
@@ -310,30 +512,35 @@ fn test_rounds() {
     var first = play::tally_start(4);
     first.totals[0] = 10;
     first.totals[3] = 7;
+    first.members = [2, 1, 0, 1, 0, 0, 0, 0];
     play::tally_best(first, 300, 10, "Anna");
     var second = play::tally_start(4);
     second.totals[3] = 5;
     second.totals[7] = 11;
+    second.members = [0, 1, 0, 1, 0, 0, 0, 2];
     play::tally_best(second, 200, 10, "Boris");
     play::tally_best(second, 250, 3, "Vera");
 
     var forward = play::tally_start(4);
-    play::tally_merge(forward, first.totals, first.best_id, first.best_score, first.best_name);
-    play::tally_merge(forward, second.totals, second.best_id, second.best_score, second.best_name);
+    play::tally_merge(forward, first.totals, first.members, first.best_id, first.best_score, first.best_name);
+    play::tally_merge(forward, second.totals, second.members, second.best_id, second.best_score, second.best_name);
     var backward = play::tally_start(4);
-    play::tally_merge(backward, second.totals, second.best_id, second.best_score, second.best_name);
-    play::tally_merge(backward, first.totals, first.best_id, first.best_score, first.best_name);
+    play::tally_merge(backward, second.totals, second.members, second.best_id, second.best_score, second.best_name);
+    play::tally_merge(backward, first.totals, first.members, first.best_id, first.best_score, first.best_name);
     check(forward.totals[0] == 10 && forward.totals[3] == 12 && forward.totals[7] == 11 && forward.totals[1] == 0, "merged totals add up per brigade");
-    check(play::winner(forward.totals) == 3, "winner of the merged totals");
+    check(forward.members[0] == 2 && forward.members[1] == 2 && forward.members[3] == 2 && forward.members[7] == 2 && forward.members[2] == 0, "merged members add up per brigade");
+    check(play::average(forward, 0) == 5 && play::average(forward, 3) == 6 && play::average(forward, 7) == 5 && play::winner(forward) == 3, "winner of the merged board by average");
     check(forward.best_id == 200 && forward.best_score == 10 && forward.best_name == "Boris", "best contributor: equal scores go to the lower id");
-    check(backward.totals == forward.totals && backward.best_id == forward.best_id && backward.best_name == forward.best_name, "merge order does not matter");
-    check(play::wire_total(5) == 5 && play::wire_total(0xFFFFFFFF) == 0xFFFFFFFF && play::wire_total(0x100000000) == 0xFFFFFFFF, "wire totals saturate");
+    check(backward.totals == forward.totals && backward.members == forward.members && backward.best_id == forward.best_id && backward.best_name == forward.best_name, "merge order does not matter");
 }
 
 fn test_bus() {
     var bus: u8[512] = [0xEE; 512];
     var share = play::tally_start(12);
-    for brigade: u64 in 0..play::BRIGADE_COUNT { share.totals[brigade] = 0x100000000 + brigade; }
+    for brigade: u64 in 0..play::BRIGADE_COUNT {
+        share.totals[brigade] = 0x100000000 + brigade;
+        share.members[brigade] = (0x01000000 + 7 * brigade) as! u32;
+    }
     play::tally_best(share, 0x00070003, 10000, "Yuri Gagarin 61");
     var at = play::write_bus_round(bus, 0, share);
     check(at == play::BUS_ROUND_FIXED_SIZE + 15 && bus[0] == play::BUS_ROUND && wire::get_u16(bus, 1) == at - 3, "round share record header");
@@ -357,7 +564,7 @@ fn test_bus() {
                 order.push('R');
                 var totals_match = true;
                 for brigade: u64 in 0..play::BRIGADE_COUNT {
-                    if round.totals[brigade] != 0x100000000 + brigade { totals_match = false; }
+                    if round.totals[brigade] != 0x100000000 + brigade || round.members[brigade] != 0x01000000 + 7 * brigade { totals_match = false; }
                 }
                 if round.period == 12 && totals_match && round.best_id == 0x00070003 && round.best_score == 10000 && round.best_name == "Yuri Gagarin 61" { matched += 1; }
             },
@@ -393,10 +600,13 @@ fn test_bus() {
     var workers: u8[512] = [0; 512];
     var first = play::tally_start(2);
     first.totals[1] = 40;
+    first.members[1] = 3;
     play::tally_best(first, 70, 30, "Lev");
     var second = play::tally_start(2);
     second.totals[1] = 2;
+    second.members[1] = 3;
     second.totals[6] = 42;
+    second.members[6] = 6;
     play::tally_best(second, 50, 30, "Nina");
     var end = play::write_bus_round(workers, 0, first);
     end = play::write_bus_chat(workers, end, 1, 0.0, 0.0, "x");
@@ -404,11 +614,11 @@ fn test_bus() {
     var board = play::tally_start(2);
     play::each_bus_record(workers[..end]) { record =>
         match record {
-            Round share => play::tally_merge(board, share.totals, share.best_id, share.best_score, share.best_name),
+            Round share => play::tally_merge(board, share.totals, share.members, share.best_id, share.best_score, share.best_name),
             _ => {},
         }
     };
-    check(board.totals[1] == 42 && board.totals[6] == 42 && play::winner(board.totals) == 1, "two workers' shares sum to one board, tie to the lower brigade");
+    check(board.totals[1] == 42 && board.totals[6] == 42 && board.members[1] == 6 && board.members[6] == 6 && play::winner(board) == 1, "two workers' shares sum to one board, tie to the lower brigade");
     check(board.best_id == 50 && board.best_name == "Nina", "best contributor across workers");
 }
 
@@ -416,6 +626,8 @@ fn main() {
     test_constants();
     test_dose();
     test_sickness();
+    test_recovery();
+    test_brigades();
     test_purchases();
     test_wallet();
     test_specimens();

@@ -33,6 +33,7 @@ let DOSE_DRAIN = 5;
 let DOSE_GLOW_FAINT = 2500;
 let DOSE_GLOW_BRIGHT = 5000;
 let DOSE_SICK = 8000;
+let DOSE_RECOVER = DOSE_GLOW_FAINT;
 let SICK_TICKS = 200;
 let CURE_PRICE = 50;
 let CURE_DOSE = 4000;
@@ -71,7 +72,7 @@ let BUS_ROUND = 3;
 let BUS_HEADER_SIZE = 3;
 let BUS_CHAT_FIXED_SIZE = BUS_HEADER_SIZE + 13;
 let BUS_FIND_FIXED_SIZE = BUS_HEADER_SIZE + 7;
-let BUS_ROUND_FIXED_SIZE = BUS_HEADER_SIZE + 13 + 8 * BRIGADE_COUNT;
+let BUS_ROUND_FIXED_SIZE = BUS_HEADER_SIZE + 13 + 12 * BRIGADE_COUNT;
 let BUS_CHAT_MAX = BUS_CHAT_FIXED_SIZE + CHAT_BYTES_MAX;
 let BUS_FIND_MAX = BUS_FIND_FIXED_SIZE + wire::NAME_MAX;
 let BUS_ROUND_MAX = BUS_ROUND_FIXED_SIZE + wire::NAME_MAX;
@@ -92,6 +93,7 @@ struct Sheet {
 struct Tally {
     period: u32,
     totals: u64[BRIGADE_COUNT],
+    members: u32[BRIGADE_COUNT],
     best_id: u32,
     best_score: u32,
     best_name: u8[..16],
@@ -99,6 +101,15 @@ struct Tally {
 
 fn enroll(brigade: u8) -> Sheet {
     Sheet { brigade: brigade & BRIGADE_MASK, .. }
+}
+
+fn smallest_brigade(members: u32[BRIGADE_COUNT], first: u8) -> u8 {
+    var best = first & BRIGADE_MASK;
+    for step: u8 in 1..BRIGADE_COUNT {
+        let brigade = (first + step) & BRIGADE_MASK;
+        if members[brigade] < members[best] { best = brigade; }
+    }
+    return best;
 }
 
 inline fn glow(dose: u16) -> u8 {
@@ -122,7 +133,12 @@ inline fn expose(s: Sheet&, inside: bool) -> bool {
     } else {
         s.dose = if s.dose > DOSE_DRAIN { s.dose - DOSE_DRAIN } else { 0 };
     }
-    guard s.dose >= DOSE_SICK && !s.sick else {
+    if s.sick {
+        guard s.dose < DOSE_RECOVER else { return false; }
+        s.sick = false;
+        return true;
+    }
+    guard s.dose >= DOSE_SICK else {
         s.hot_ticks = 0;
         return false;
     }
@@ -207,21 +223,30 @@ fn tally_best(t: Tally&, id: u32, score: u32, name: const u8[:]) {
     t.best_name.append(name[..min(name.len, wire::NAME_MAX)]);
 }
 
-fn tally_merge(t: Tally&, totals: u64[BRIGADE_COUNT], best_id: u32, best_score: u32, best_name: const u8[:]) {
-    for brigade in BRIGADE_COUNT { t.totals[brigade] += totals[brigade]; }
+fn tally_member(t: Tally&, brigade: u8, score: u32) {
+    t.totals[brigade & BRIGADE_MASK] += score;
+    t.members[brigade & BRIGADE_MASK] += 1;
+}
+
+fn tally_merge(t: Tally&, totals: u64[BRIGADE_COUNT], members: u32[BRIGADE_COUNT], best_id: u32, best_score: u32, best_name: const u8[:]) {
+    for brigade in BRIGADE_COUNT {
+        t.totals[brigade] += totals[brigade];
+        t.members[brigade] += members[brigade];
+    }
     tally_best(t, best_id, best_score, best_name);
 }
 
-fn winner(totals: u64[BRIGADE_COUNT]) -> u8 {
-    var best: u8 = 0;
-    for brigade: u8 in 1..BRIGADE_COUNT {
-        if totals[brigade] > totals[best] { best = brigade; }
-    }
-    return best;
+fn average(t: Tally&, brigade: i64) -> u32 {
+    guard t.members[brigade] > 0 else { return 0; }
+    return min(t.totals[brigade] / t.members[brigade], SCORE_MAX) as! u32;
 }
 
-fn wire_total(total: u64) -> u32 {
-    min(total, SCORE_MAX) as! u32
+fn winner(t: Tally&) -> u8 {
+    var best: u8 = 0;
+    for brigade: u8 in 1..BRIGADE_COUNT {
+        if average(t, brigade) > average(t, best) { best = brigade; }
+    }
+    return best;
 }
 
 fn write_profile(out: u8[:], at: i64, s: Sheet&, dose: u16) -> i64 {
@@ -289,8 +314,8 @@ fn write_round(out: u8[:], at: i64, t: Tally&, yours: u32) -> i64 {
     wire::put_u16(room, 0, (size - wire::LENGTH_PREFIX_SIZE) as! u16);
     wire::put_u8(room, 2, OP_ROUND);
     wire::put_u32(room, 3, t.period);
-    for brigade in BRIGADE_COUNT { wire::put_u32(room, 7 + 4 * brigade, wire_total(t.totals[brigade])); }
-    wire::put_u8(room, 39, winner(t.totals));
+    for brigade in BRIGADE_COUNT { wire::put_u32(room, 7 + 4 * brigade, average(t, brigade)); }
+    wire::put_u8(room, 39, winner(t));
     wire::put_u32(room, ROUND_YOURS_AT, yours);
     wire::put_u32(room, 44, t.best_id);
     wire::put_u32(room, 48, t.best_score);
@@ -332,17 +357,20 @@ fn write_bus_round(out: u8[:], at: i64, t: Tally&) -> i64 {
     let room = out[at..at + size];
     write_bus_header(room, 0, BUS_ROUND, size - BUS_HEADER_SIZE);
     wire::put_u32(room, 3, t.period);
-    for brigade in BRIGADE_COUNT { wire::put_u64(room, 7 + 8 * brigade, t.totals[brigade]); }
-    wire::put_u32(room, 71, t.best_id);
-    wire::put_u32(room, 75, t.best_score);
-    wire::write_text(room, 79, t.best_name);
+    for brigade in BRIGADE_COUNT {
+        wire::put_u64(room, 7 + 8 * brigade, t.totals[brigade]);
+        wire::put_u32(room, 71 + 4 * brigade, t.members[brigade]);
+    }
+    wire::put_u32(room, 103, t.best_id);
+    wire::put_u32(room, 107, t.best_score);
+    wire::write_text(room, 111, t.best_name);
     return at + size;
 }
 
 enum BusRecord {
     Chat { id: u32, x: f32, y: f32, text: const u8[:] },
     Find { id: u32, tier: u8, specimen: u8, name: const u8[:] },
-    Round { period: u32, totals: u64[BRIGADE_COUNT], best_id: u32, best_score: u32, best_name: const u8[:] },
+    Round { period: u32, totals: u64[BRIGADE_COUNT], members: u32[BRIGADE_COUNT], best_id: u32, best_score: u32, best_name: const u8[:] },
     Unknown,
     Broken,
 }
@@ -379,12 +407,17 @@ fn parse_bus_record(data: const u8[:], at: i64) -> BusRecord, i64 {
         BUS_ROUND => {
             guard text_fits(record, BUS_ROUND_FIXED_SIZE - 1, wire::NAME_MAX) else { return BusRecord.Broken, at; }
             var totals: u64[BRIGADE_COUNT] = [0; BRIGADE_COUNT];
-            for brigade in BRIGADE_COUNT { totals[brigade] = wire::get_u64(record, 7 + 8 * brigade); }
+            var members: u32[BRIGADE_COUNT] = [0; BRIGADE_COUNT];
+            for brigade in BRIGADE_COUNT {
+                totals[brigade] = wire::get_u64(record, 7 + 8 * brigade);
+                members[brigade] = wire::get_u32(record, 71 + 4 * brigade);
+            }
             return BusRecord.Round {
                 period: wire::get_u32(record, 3),
                 totals: totals,
-                best_id: wire::get_u32(record, 71),
-                best_score: wire::get_u32(record, 75),
+                members: members,
+                best_id: wire::get_u32(record, 103),
+                best_score: wire::get_u32(record, 107),
                 best_name: record[BUS_ROUND_FIXED_SIZE..],
             }, end;
         },

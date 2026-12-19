@@ -61,7 +61,7 @@ html, body {
   50% { filter: brightness(1.5); }
 }
 
-#hud { position: fixed; inset: 0; pointer-events: none; }
+#hud { position: absolute; inset: 0; pointer-events: none; }
 #hud > * { pointer-events: auto; }
 
 .plate {
@@ -175,7 +175,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 #dosefill.high { background: linear-gradient(90deg, #a6ff5c, #f0b23e 70%, #e8492f); }
 #dosemark { position: absolute; left: 80%; top: -1px; bottom: -1px; width: 2px; background: var(--red); }
 #doseline { display: flex; justify-content: space-between; font-size: 11.5px; margin-top: 3px; color: var(--dim); font-family: var(--type); }
-#dosewarn { color: var(--red); font-weight: 700; }
+#dosewarn { color: var(--red); font-weight: 700; white-space: nowrap; }
 
 #sickbox {
   position: absolute;
@@ -185,6 +185,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   padding: 9px 11px 11px;
   border-color: var(--red);
   background: rgba(70, 18, 14, 0.9);
+  z-index: 11;
 }
 
 .sicktitle { font-weight: 700; color: #ffb4a4; text-transform: uppercase; letter-spacing: 0.05em; font-size: 12.5px; }
@@ -248,6 +249,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 
 #chatlog div { transition: opacity 1.5s; overflow-wrap: anywhere; }
 #chatlog div.old { opacity: 0.35; }
+#chatlog div.unheard { text-decoration: line-through; opacity: 0.5; }
 #chatlog .who { font-weight: 700; }
 #chatlog .sys { color: var(--amber); font-family: var(--type); }
 
@@ -351,6 +353,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   transition: opacity 0.25s;
   pointer-events: none !important;
   white-space: nowrap;
+  z-index: 13;
 }
 
 #toast.on { opacity: 1; }
@@ -443,6 +446,7 @@ button:disabled { opacity: 0.45; cursor: default; }
   z-index: 10;
 }
 
+.panel:not(.light) { z-index: 12; }
 .panel.light { background: none; pointer-events: none; align-items: flex-start; padding-top: calc(96px + var(--sat)); }
 .panel.light .sheet { pointer-events: auto; }
 
@@ -527,6 +531,9 @@ body.touch #chat { bottom: calc(200px + var(--sab)); }
   #sickbox { top: calc(156px + var(--sat)); width: 190px; padding: 7px 9px 9px; }
   #cards { top: calc(156px + var(--sat)); width: 176px; }
   #sickbox:not([hidden]) ~ #cards { top: calc(262px + var(--sat)); }
+  body.touch #cards { max-height: calc(100vh - 452px); overflow: hidden; }
+  body.touch #sickbox:not([hidden]) ~ #cards { max-height: calc(100vh - 558px); }
+  #toast { top: 41%; white-space: normal; width: max-content; max-width: calc(100vw - 24px); text-align: center; }
   #chat { width: min(300px, calc(100vw - 20px)); }
   #chatlog { max-height: 82px; font-size: 12px; }
   #shopgrid { grid-template-columns: 1fr; }
@@ -537,6 +544,11 @@ body.touch #chat { bottom: calc(200px + var(--sab)); }
   .emblem { width: 56px; height: 56px; }
   .howto { font-size: 12.5px; }
   .panel.light { padding-top: calc(150px + var(--sat)); }
+  #tint.sick ~ .panel.light { padding-top: calc(270px + var(--sat)); }
+}
+
+@media (min-height: 521px) and (max-height: 610px) and (max-width: 900px) {
+  body.touch #sickbox:not([hidden]) ~ #cards { display: none; }
 }
 
 @media (max-height: 520px) {
@@ -548,11 +560,25 @@ body.touch #chat { bottom: calc(200px + var(--sab)); }
   .howto li:nth-child(n+4) { display: none; }
 }
 
-@media (max-height: 520px) and (min-width: 600px) {
+@media (max-width: 350px) {
+  #doseline { font-size: 10.5px; }
+  #stick { left: 8px; width: 104px; height: 104px; }
+  body.touch #actions { width: 190px; }
+}
+
+@media (max-height: 520px) and (max-width: 620px) {
+  body.touch #chat { width: calc(100vw - 354px); }
+}
+
+@media (max-height: 520px) and (min-width: 540px) {
   #idcard { max-width: 168px; }
   #radio { top: calc(10px + var(--sat)); left: 186px; right: 232px; }
   #purse { width: 214px; }
-  #sickbox { top: calc(110px + var(--sat)); }
+  #sickbox { top: calc(84px + var(--sat)); left: 10px; right: auto; }
   #cards { top: calc(110px + var(--sat)); }
-  .panel.light { padding-top: calc(70px + var(--sat)); }
+  #sickbox:not([hidden]) ~ #cards { top: calc(110px + var(--sat)); }
+  body.touch #cards, body.touch #sickbox:not([hidden]) ~ #cards { max-height: 52px; }
+  #toast { top: 28%; }
+  .panel.light, #tint.sick ~ .panel.light { padding-top: calc(70px + var(--sat)); }
+  #tint.sick ~ .panel.light { justify-content: flex-end; padding-right: 96px; }
 }

@@ -24,15 +24,20 @@ to leave before the dosimeter starts singing.
   everybody nearby can see it.
 - **Sickness.** Stay at 80% or more for ten seconds in a row and you fall sick. Nothing about
   it is random. A sick student still walks and collects exactly as before, but the canteen
-  pays only half the stamps per sample until treatment (50 stamps), which also brings the
-  dose back to 40%.
+  pays only half the stamps per sample for as long as the sickness lasts. There are two ways
+  out. Treatment (50 stamps) works at once, wherever you stand, and brings the dose back to
+  40%. Or keep away from the mutant: the sickness passes by itself when the dose has drained
+  below 25% and the glow is gone, which takes up to 75 seconds from a full dose. The dose
+  drains half as fast as it builds, so 15 seconds in and 30 out can go on all day, while
+  following the mutant from one sighting straight to the next makes you sick on the second.
 - **Canteen gear.** Three tiers, bought in order for 100, 500 and 2,500 stamps and kept for
   the session. Each slows the dose (7, 5 and 3 points per tick instead of 10) and changes how
   you look to others.
-- **Brigades.** Everyone is assigned to one of eight brigades on joining. Each mutant
-  sighting is a round: when the mutant moves, every player receives a board with the eight
-  brigades' totals, the winning brigade, their own contribution, and the best contributor of
-  the round.
+- **Brigades.** Everyone joins the brigade that is smallest at that moment, so the eight stay
+  the same size as people come and go. Each mutant sighting is a round: when the mutant moves,
+  every player receives a board with the eight brigades' averages per member, the winning
+  brigade, their own contribution, and the best contributor of the round. Ranking by average
+  means a brigade cannot win on head count.
 - **Chat** is local: a message reaches the players within 150 units of the speaker. The one
   global message is the announcement of a tier-5 find, the rarest sample in the game.
 
@@ -155,10 +160,12 @@ challenge's stateless cookie exchange; no session state exists before `CONNECT` 
 (dose, sickness, purchases, specimens, flags, frame and bus encodings); `src/game.goose`
 connects them to the worker through eight hooks (worker start, join, accepted `USE`,
 extension frame, period change, tick, bus publish, bus receive). Per player and tick the game does one distance test
-against the mutant, one dose update and one flags byte. It sends nothing periodically: the
+against the mutant, one dose update, one flags byte and one increment of its brigade's
+member count. It sends nothing periodically: the
 client integrates the dose itself between `PROFILE` frames. Everything that crosses workers
-(chat, announcements, round totals, best contributor) travels over the bus as
-self-delimiting records, so all workers compute the same board from the same bytes.
+(chat, announcements, each worker's round sums and member counts, best contributor) travels
+over the bus as self-delimiting records, so all workers compute the same board from the same
+bytes.
 
 ## Extension protocol
 
@@ -190,11 +197,11 @@ these disconnects the client or answers with a `NOTICE`.
 
 | Opcode | Name | Payload | Sent |
 |---|---|---|---|
-| `0xB0` | `PROFILE` | `u64 wallet, u32 book, u16 dose, u16 sick_countdown, u8 gear, u8 brigade, u8 sick` | on join, after a purchase, after a cure, on falling sick |
+| `0xB0` | `PROFILE` | `u64 wallet, u32 book, u16 dose, u16 sick_countdown, u8 gear, u8 brigade, u8 sick` | on join, after a purchase, after a cure, on falling sick, on recovering without a cure |
 | `0xB1` | `SAMPLE` | `u32 seq, u8 tier, u8 specimen, u32 gained, u64 wallet, u32 book` | right after the core `RESULT` of every accepted `USE`, in the same tick |
 | `0xB2` | `CHAT` | `u32 id, str text` | to players within 150 units of the speaker, the speaker included |
 | `0xB3` | `ANNOUNCE` | `u32 id, str name, u8 tier, u8 specimen` | to every player when anyone finds a tier-5 sample, at most once per 100 ticks (5 s); finds inside the cooldown are not announced |
-| `0xB4` | `ROUND` | `u32 period, 8 x u32 totals, u8 winner, u32 yours, u32 best_id, u32 best_score, str best_name` | to every player in the tick the mutant moves |
+| `0xB4` | `ROUND` | `u32 period, 8 x u32 averages, u8 winner, u32 yours, u32 best_id, u32 best_score, str best_name` | to every player in the tick the mutant moves |
 | `0xB5` | `NOTICE` | `u8 code` | 1 not enough stamps, 2 gear not available, 3 not sick, 4 chatting too fast |
 
 **Rules and constants** (all in `src/game_rules.goose`)
@@ -210,17 +217,30 @@ these disconnects the client or answers with a `NOTICE`.
   applies that tick's update when the tick's `TICK_END` arrives and one update per tick from
   then on. `sick_countdown` is the number of ticks left until sickness, 0 when not counting.
 - `CURE` costs 50 stamps, clears sickness and sets the dose to 4000.
-- While sick, `gained` is `(reward + 1) / 2` in integers. The core balance is unaffected.
+- A sick player whose dose after the update is below 2500 (the dose at which the glow ends)
+  is no longer sick from that tick on, and gets a `PROFILE`. From 10000 that is the 1501st
+  tick outside the radius. Nothing is charged. The dose only drains outside the radius, so a
+  sick player who stays inside stays sick, and the sick bit is never set with glow 0.
+- While sick, `gained` is `(reward + 1) / 2` in integers, whichever way the sickness ends.
+  The core balance is unaffected.
 - Gear costs 100, 500 and 2,500 stamps for tiers 1, 2 and 3, bought in order.
 - Specimens per tier 0..5: 8, 6, 5, 4, 3, 2. Book bit = sum of the sizes of the lower tiers
   + specimen (tier bases 0, 8, 14, 19, 23, 26). The specimen is drawn uniformly from a
   generator of its own, after the core outcome roll and never touching the core's generator.
-- Brigades are dealt round-robin per worker in join order.
-- `ROUND.totals` are the sums of core rewards earned by each brigade's players during the
-  period, saturated at `u32`; `winner` is the highest total, lowest index on ties; `yours` is
-  the receiving player's own rewards in the period; the best contributor is the player with
-  the highest such sum who is still connected when the period ends (lowest id on ties; id 0
-  and an empty name when nobody scored).
+- A joining player goes to the brigade with the fewest connected members on their worker
+  thread. Worker *i* breaks ties starting from brigade `3 * i mod 8` and going up, so a
+  handful of players spread over several workers do not all land in brigade 0. Each worker
+  recounts its members in the pass that updates the dose, so the count a join sees is at most
+  one tick old. With every worker's sizes within one of each other while players only join,
+  the sizes over the whole server differ by at most the number of workers; after players
+  leave, the following joins fill the gaps first.
+- `ROUND.averages` are, per brigade, the core rewards earned during the period by the players
+  connected when it ends, divided by the number of those players, rounded down and saturated
+  at `u32` (0 for an empty brigade). A member who collected nothing still counts. `winner` is
+  the highest of these eight numbers, lowest index on ties; `yours` is the receiving player's
+  own rewards in the period; the best contributor is the player with the highest such sum
+  who is still connected when the period ends (lowest id on ties; id 0 and an empty name when
+  nobody scored).
 
 ## Build and run
 

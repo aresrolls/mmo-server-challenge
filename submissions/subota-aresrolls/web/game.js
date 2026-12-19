@@ -38,7 +38,8 @@
   const input = { keys: new Set(), dest: null, held: false, sx: 0, sy: 0, stick: false, mx: -1, my: -1, useHeld: false };
   const hot = { known: false, x: 0, y: 0, r: R.radius, tick: 0, seed: 0, at: 0 };
   const use = { seq: 0, last: -1e9, pulse: -1e9 };
-  const chat = { last: -1e9, mine: '', mineAt: 0 };
+  const chat = { last: -1e9, mine: '', mineAt: 0, echo: false, line: null };
+  const shop = { sentAt: -1e9 };
 
   const players = new Map();
   const names = new Map();
@@ -300,25 +301,20 @@
         break;
       }
       case 0xB0: {
-        const wasSick = prof.sick;
         const hadGear = prof.gear;
         const first = !net.ext;
         markExt();
+        shop.sentAt = -1e9;
+        const paid = u64(v, o) < prof.wallet;
         prof.wallet = u64(v, o);
         prof.book = v.getUint32(o + 8, true);
         prof.dose = v.getUint16(o + 12, true);
         const count = v.getUint16(o + 14, true);
         prof.gear = Math.min(3, v.getUint8(o + 16));
         prof.brigade = v.getUint8(o + 17) & 7;
-        prof.sick = v.getUint8(o + 18) !== 0;
         prof.hot = count > 0 ? Math.max(0, R.sickTicks - count) : 0;
         net.drift = 0;
-        if (prof.sick && !wasSick) {
-          toast('You have fallen sick. Stamps are halved until treated.', false);
-          radio('Medic: radiation sickness in the ranks. Report for treatment, 50 stamps.', false);
-          Sound.siren();
-        }
-        if (!prof.sick && wasSick) toast('Treated. Dose down to 40%.', true);
+        setSick(v.getUint8(o + 18) !== 0, paid);
         if (!first && prof.gear > hadGear) {
           toast('Issued: ' + D.gear[prof.gear].name + '.', true);
           Sound.chime(2);
@@ -354,14 +350,35 @@
         break;
       case 0xB5: {
         markExt();
-        const text = D.notices[v.getUint8(o)] || 'The quartermaster shakes his head.';
+        const code = v.getUint8(o);
+        const text = D.notices[code] || 'The quartermaster shakes his head.';
         toast(text, false);
-        $('shopnotice').textContent = text;
+        if (code === 4) chatRefused();
+        else {
+          shop.sentAt = -1e9;
+          $('shopnotice').textContent = text;
+        }
         Sound.deny();
         break;
       }
       default:
         break;
+    }
+  }
+
+  const recoverPct = Math.round(R.doseRecover / 100);
+
+  function setSick(sick, treated) {
+    if (sick === prof.sick) return;
+    prof.sick = sick;
+    if (sick) {
+      toast('You have fallen sick. Stamps are halved.', false);
+      radio('Medic: radiation sickness in the ranks. Treatment is ' + R.cureCost + ' stamps, or keep away from the mutant until the dose is under ' + recoverPct + '%.', false);
+      Sound.siren();
+    } else if (treated) {
+      toast('Treated. Dose down to ' + Math.round(R.cureDose / 100) + '%.', true);
+    } else {
+      toast('The sickness has passed. Full stamps again.', true);
     }
   }
 
@@ -442,10 +459,10 @@
     if (flags !== me.flags) {
       me.flags = flags;
       if (gameLayer()) {
-        const sick = (flags & 128) !== 0;
-        if (!net.ext || sick === prof.sick) prof.sick = sick;
+        setSick((flags & 128) !== 0, false);
         refreshId();
         refreshSick();
+        if (!el.canteen.hidden) renderShop();
       }
     }
 
@@ -614,12 +631,11 @@
     });
     const note = document.createElement('div');
     note.className = 'boardnote';
-    const share = totals[mine] > 0 ? Math.round(yours * 100 / totals[mine]) : 0;
-    note.textContent = 'Your contribution: ' + yours + (totals[mine] > 0 ? ' (' + share + '% of ' + D.brigades[mine].name + ')' : '') + '. ' +
+    note.textContent = 'Stamps per volunteer, brigade average. Your contribution: ' + yours + ', ' + D.brigades[mine].name + ' averaged ' + totals[mine] + '. ' +
       (bestScore > 0 ? 'Shock worker of the round: ' + (bestId === me.id ? 'you, ' : '') + bestName + ' with ' + bestScore + '.' : 'Nobody brought anything in.');
     body.appendChild(note);
     $('boardtitle').textContent = 'Round ' + (period + 1) + ' report';
-    el.board.hidden = false;
+    el.board.hidden = !(el.book.hidden && el.canteen.hidden);
     clearTimeout(boardTimer);
     boardTimer = setTimeout(() => {
       el.board.hidden = true;
@@ -654,6 +670,7 @@
     el.chatlog.appendChild(d);
     while (el.chatlog.children.length > 9) el.chatlog.removeChild(el.chatlog.firstChild);
     setTimeout(() => d.classList.add('old'), 12000);
+    return d;
   }
 
   function addChat(id, text) {
@@ -667,7 +684,15 @@
     const p = players.get(id);
     if (p) brig = p.brig;
     bubbles.set(id, { text, until: now + 4500 + text.length * 40, lines: wrap(text) });
-    logLine(text, '', who, D.brigades[brig].color);
+    return logLine(text, '', who, D.brigades[brig].color);
+  }
+
+  function chatRefused() {
+    if (!chat.echo) return;
+    chat.echo = false;
+    bubbles.delete(me.id);
+    if (chat.line) chat.line.classList.add('unheard');
+    chat.line = null;
   }
 
   function wrap(text) {
@@ -694,7 +719,7 @@
     const now = performance.now();
     let text = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
     if (!text) return true;
-    if (now - chat.last < R.chatMs) {
+    if (now - chat.last < R.chatMs + R.chatSlack) {
       toast(D.notices[4], false);
       return false;
     }
@@ -708,7 +733,7 @@
     chat.mine = text;
     chat.mineAt = now;
     chat.echo = false;
-    addChat(me.id, text);
+    chat.line = addChat(me.id, text);
     chat.echo = true;
     return true;
   }
@@ -760,14 +785,15 @@
 
   function refreshDose() {
     const pct = Math.floor(prof.dose / 100);
+    const rest = prof.sick && doseGain === 0 && net.ext ? Math.max(1, Math.ceil((prof.dose - R.doseRecover) / R.doseFall / 20)) : 0;
     const left = prof.sick ? -1 : prof.dose >= R.doseSick ? Math.ceil((R.sickTicks - prof.hot) / 20) : -2;
-    const key = pct * 1000 + left + (prof.sick ? 500000 : 0);
+    const key = pct * 1000 + left + (prof.sick ? 500000 : 0) + rest * 1000000;
     if (key === lastHudDose) return;
     lastHudDose = key;
     el.dosefill.style.width = pct + '%';
     el.dosefill.className = pct >= 50 ? 'high' : '';
     el.dosetext.textContent = 'Dose ' + pct + '%';
-    el.dosewarn.textContent = prof.sick ? 'SICK' : left >= 0 ? (net.ext ? 'sick in ' + left + ' s' : 'over the limit') : '';
+    el.dosewarn.textContent = prof.sick ? (rest ? 'SICK \u00b7 ' + rest + ' s' : 'SICK') : left >= 0 ? (net.ext ? 'sick in ' + left + ' s' : 'over the limit') : '';
     const t = prof.sick ? 0.62 : clamp((pct - 25) / 75, 0, 1);
     el.tint.style.opacity = t.toFixed(2);
   }
@@ -889,8 +915,10 @@
         if (prof.wallet < item.price) btn.className = 'short';
         btn.disabled = false;
         btn.addEventListener('click', () => {
+          if (shopBusy()) return;
           $('shopnotice').textContent = '';
           if (!send(0xA1, 1, (v, o) => v.setUint8(o, t))) return;
+          shop.sentAt = performance.now();
           if (!net.ext) $('shopnotice').textContent = 'The quartermaster is out. Try again later.';
         });
       }
@@ -903,7 +931,7 @@
     const cure = $('shopcure');
     cure.textContent = '';
     const s = document.createElement('span');
-    s.textContent = prof.sick ? 'Medical post: you are sick and earning half. Treatment brings the dose down to 40%.' : 'Medical post: treatment for radiation sickness, ' + R.cureCost + ' stamps. You are fit for duty.';
+    s.textContent = prof.sick ? 'Medical post: you are sick and earning half. Treatment brings the dose down to ' + Math.round(R.cureDose / 100) + '% at once. Otherwise it passes once the dose drains under ' + recoverPct + '%, away from the mutant.' : 'Medical post: treatment for radiation sickness, ' + R.cureCost + ' stamps. You are fit for duty.';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Treatment (' + R.cureCost + ')';
@@ -914,14 +942,20 @@
   }
 
   function cure_() {
+    if (shopBusy()) return;
     $('shopnotice').textContent = '';
-    send(0xA2, 0, null);
+    if (send(0xA2, 0, null)) shop.sentAt = performance.now();
+  }
+
+  function shopBusy() {
+    return net.ext && performance.now() - shop.sentAt < 1500;
   }
 
   function togglePanel(which) {
     const node = which === 'book' ? el.book : el.canteen;
     const other = which === 'book' ? el.canteen : el.book;
     other.hidden = true;
+    el.board.hidden = true;
     node.hidden = !node.hidden;
     if (!node.hidden) {
       if (which === 'book') renderBook();

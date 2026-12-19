@@ -10,21 +10,23 @@ import worker;
 
 let OUTBOX_BYTES = shim::BUS_BYTES_PER_WORKER - play::BUS_ROUND_MAX;
 let GENERATOR_STREAM = 0x53554254;
+let BRIGADE_STRIDE = 3;
 
 root struct State {
     generator: rules::SplitMix = rules::SplitMix { 0 },
-    enrolled: i64 = 0,
+    first_brigade: u8 = 0,
     staged: i64 = 0,
     events_dropped: i64 = 0,
     round_closed: bool = false,
     announce_ready: u32 = 0,
     round: play::Tally = play::Tally { .. },
-    totals: u64[play::BRIGADE_COUNT] = [0; play::BRIGADE_COUNT],
+    members: u32[play::BRIGADE_COUNT] = [0; play::BRIGADE_COUNT],
     outbox: u8[>..] = [],
 }
 
 fn prepare(g: State&, index: i64) {
     g.generator = rules::worker_generator(random_seed() ^ GENERATOR_STREAM, index as u64);
+    g.first_brigade = ((index * BRIGADE_STRIDE) % play::BRIGADE_COUNT) as! u8;
     g.outbox.resize(OUTBOX_BYTES, 0);
 }
 
@@ -62,8 +64,8 @@ fn stage_room(g: State&, size: i64) -> bool {
 fn enroll(c: worker::Ctx, slot: i64) -> bool {
     let g .= c.game;
     let p .= c.world.players[slot];
-    p.sheet = play::enroll((g.enrolled % play::BRIGADE_COUNT) as! u8);
-    g.enrolled += 1;
+    p.sheet = play::enroll(play::smallest_brigade(g.members, g.first_brigade));
+    g.members[p.sheet.brigade & play::BRIGADE_MASK] += 1;
     p.flags = play::flags(p.sheet);
     return send_profile(c, slot, p.sheet.dose);
 }
@@ -72,7 +74,6 @@ fn sample(c: worker::Ctx, slot: i64, seq: u32, outcome: u16) -> bool {
     let g .= c.game;
     let p .= c.world.players[slot];
     let specimen, gained = play::collect(p.sheet, outcome, rules::next_u64(g.generator));
-    g.totals[p.sheet.brigade & play::BRIGADE_MASK] += rules::outcome_reward(outcome);
     if outcome == play::ANNOUNCE_TIER && stage_room(g, play::BUS_FIND_MAX) {
         g.staged = play::write_bus_find(g.outbox, g.staged, p.id, outcome as! u8, specimen, p.name);
     }
@@ -114,10 +115,9 @@ fn period_end(c: worker::Ctx) {
     let w .= c.world;
     let g .= c.game;
     g.round = play::tally_start((w.spot.period - 1) as! u32);
-    g.round.totals = g.totals;
-    g.totals = [0; play::BRIGADE_COUNT];
     for &p in w.players {
         guard p.joined else { continue; }
+        play::tally_member(g.round, p.sheet.brigade, p.sheet.round_score);
         play::tally_best(g.round, p.id, p.sheet.round_score, p.name);
         p.sheet.round_last = p.sheet.round_score;
         p.sheet.round_score = 0;
@@ -129,14 +129,17 @@ fn tick(c: worker::Ctx) {
     let w .= c.world;
     let centre_x = w.spot.x as f32;
     let centre_y = w.spot.y as f32;
+    var members: u32[play::BRIGADE_COUNT] = [0; play::BRIGADE_COUNT];
     for slot in w.players.len {
         let p .= w.players[slot];
         guard p.joined else { continue; }
         let dose_before = p.sheet.dose;
-        let fell_sick = play::expose(p.sheet, play::in_radius(p.x, p.y, centre_x, centre_y, play::MUTANT_RADIUS));
+        let turned = play::expose(p.sheet, play::in_radius(p.x, p.y, centre_x, centre_y, play::MUTANT_RADIUS));
         p.flags = play::flags(p.sheet);
-        if fell_sick && !send_profile(c, slot, dose_before) { worker::drop_session(c, slot); }
+        members[p.sheet.brigade & play::BRIGADE_MASK] += 1;
+        if turned && !send_profile(c, slot, dose_before) { worker::drop_session(c, slot); }
     }
+    c.game.members = members;
 }
 
 fn publish(c: worker::Ctx, events: u8[:]) -> i64 {
@@ -201,7 +204,7 @@ fn receive(c: worker::Ctx, events: const u8[:]) {
             Round share => {
                 if shares == 0 { board.period = share.period; }
                 if share.period == board.period {
-                    play::tally_merge(board, share.totals, share.best_id, share.best_score, share.best_name);
+                    play::tally_merge(board, share.totals, share.members, share.best_id, share.best_score, share.best_name);
                     shares += 1;
                 }
             },

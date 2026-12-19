@@ -82,12 +82,14 @@
     doseMax: 10000,
     doseFall: 5,
     doseSick: 8000,
+    doseRecover: 2500,
     sickTicks: 200,
     cureCost: 50,
     cureDose: 4000,
     period: 1200,
     useMs: 1000,
     chatMs: 2000,
+    chatSlack: 150,
     chatBytes: 80
   };
 
