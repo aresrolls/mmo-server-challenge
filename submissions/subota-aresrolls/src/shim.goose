@@ -10,6 +10,10 @@ let BOARD_ROWS_PER_WORKER = 40000;
 let BUS_BYTES_PER_WORKER = 65536;
 let DIR_NAME_BYTES = 16;
 let DIR_MISSING = -1;
+let SYS_LINE_BYTES = 2048;
+let ENV_LINE_BYTES = 400;
+let ENV_LINES = 2;
+let LIVE_ROOT = "";
 
 struct RecvMeta { addr: u32, port: u16, len: u16 }
 
@@ -38,6 +42,8 @@ struct Stats {
     bus_bytes_dropped: u64,
 }
 
+struct Usage { user_us: i64, system_us: i64, voluntary: i64, involuntary: i64, cpu: i64 }
+
 extern fn net_open(base_port: i64, sockets: i64, workers: i64) -> bool = "shim_net_open";
 extern fn net_recv(socket_index: i64, buf: u8[:], meta: RecvMeta[:]) -> i64 = "shim_net_recv";
 extern fn net_send(socket_index: i64, buf: const u8[:], msgs: const SendMsg[:]) -> i64 = "shim_net_send";
@@ -63,6 +69,11 @@ extern fn dir_remove(id: u32) = "shim_dir_remove";
 
 extern fn stats_read(out: Stats&) = "shim_stats_read";
 extern fn stats_reset() = "shim_stats_reset";
+
+extern fn cpu_now() -> i64 = "shim_cpu_now";
+extern fn thread_usage(out: Usage&) = "shim_thread_usage";
+extern fn sys_line(root: const u8[:], line: u8[:]) -> i64 = "shim_sys_line";
+extern fn env_line(root: const u8[:], which: i64, line: u8[:]) -> i64 = "shim_env_line";
 
 fn ipv4(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32 << 24) | (b as u32 << 16) | (c as u32 << 8) | d

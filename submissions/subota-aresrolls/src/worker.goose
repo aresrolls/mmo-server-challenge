@@ -38,6 +38,10 @@ let PHASE_BUILD = 4;
 let PHASE_SEND = 5;
 let PHASE_COUNT = 6;
 let PHASE_NAMES = ["recv", "simulate", "barrier", "rebuild", "build", "send"];
+let BUSY_STEPS = 4;
+let BUSY_FIRST_NS = 35000000;
+let BUSY_STEP_NS = 5000000;
+let CPU_MASK_BITS = 64;
 
 struct Settings {
     workers: i64,
@@ -93,6 +97,13 @@ root struct World {
     records_sent: i64 = 0,
     bytes_built: i64 = 0,
     bytes_reported: u64 = 0,
+    send_before: i64 = 0,
+    build_before: i64 = 0,
+    worst_send_ns: i64 = 0,
+    worst_build_ns: i64 = 0,
+    cpus_seen: u64 = 0,
+    busy_over: i64[BUSY_STEPS] = [0; BUSY_STEPS],
+    usage: shim::Usage = shim::Usage { 0, 0, 0, 0, 0 },
     generator: rules::SplitMix = rules::SplitMix { 0 },
     spot: rules::Hotspot = rules::Hotspot { generator: rules::SplitMix { 0 }, period: 0, x: 0.0, y: 0.0 },
     message_counts: i64[SOCKET_COUNT] = [0; SOCKET_COUNT],
@@ -458,6 +469,21 @@ fn report(c: Ctx) {
     }
     format(line, " | busy avg ", total / (w.ticks_timed * 1000), " worst ", w.worst_tick_ns / 1000, " late worst ", w.worst_late_ns / 1000,
         " | records/tick ", w.records_sent / w.ticks_timed, " built KB/s ", w.bytes_built * rules::TICKS_PER_SECOND / (w.ticks_timed * 1024));
+    var usage = shim::Usage { 0, 0, 0, 0, 0 };
+    shim::thread_usage(usage);
+    var moved = 0;
+    while w.cpus_seen != 0 {
+        w.cpus_seen &= w.cpus_seen - 1;
+        moved += 1;
+    }
+    format(line, " | cpu u ", (usage.user_us - w.usage.user_us) / w.ticks_timed, " s ", (usage.system_us - w.usage.system_us) / w.ticks_timed,
+        " csw v ", usage.voluntary - w.usage.voluntary, " i ", usage.involuntary - w.usage.involuntary, " on ", usage.cpu, " moved ", moved,
+        " | busy35 ", w.busy_over[0], " 40 ", w.busy_over[1], " 45 ", w.busy_over[2], " 50 ", w.busy_over[3],
+        " | send worst ", w.worst_send_ns / 1000, " build worst ", w.worst_build_ns / 1000);
+    w.usage = usage;
+    w.busy_over = [0; BUSY_STEPS];
+    w.worst_send_ns = 0;
+    w.worst_build_ns = 0;
     if w.worker == 0 {
         var stats = shim::Stats { .. };
         shim::stats_read(stats);
@@ -469,6 +495,11 @@ fn report(c: Ctx) {
         w.bytes_reported = stats.bytes_sent;
     }
     line.push('\n');
+    if w.worker == 0 {
+        var sys: u8[shim::SYS_LINE_BYTES] = [0; shim::SYS_LINE_BYTES];
+        let length = shim::sys_line(shim::LIVE_ROOT, sys);
+        format(line, "subota sys tick ", w.tick, " | ", sys[..length], "\n");
+    }
     write_stderr(line);
     w.ticks_timed = 0;
     w.worst_tick_ns = 0;
@@ -484,6 +515,10 @@ fn tick(c: Ctx) {
     w.lap_start = shim::clock_now_ns();
     w.tick_start = w.lap_start;
     w.worst_late_ns = max(w.worst_late_ns, shim::tick_lateness_ns(w.worker));
+    w.send_before = w.phase_ns[PHASE_SEND];
+    w.build_before = w.phase_ns[PHASE_BUILD];
+    let cpu = shim::cpu_now();
+    if cpu >= 0 { w.cpus_seen |= 1 as u64 << (cpu % CPU_MASK_BITS) as u64; }
     follow_hotspot(c);
     receive(c);
     flush(w);
@@ -499,7 +534,13 @@ fn tick(c: Ctx) {
     lap(w, PHASE_REBUILD);
     fan_out(c);
     lap(w, PHASE_BUILD);
-    w.worst_tick_ns = max(w.worst_tick_ns, w.lap_start - w.tick_start);
+    let busy = w.lap_start - w.tick_start;
+    w.worst_tick_ns = max(w.worst_tick_ns, busy);
+    w.worst_send_ns = max(w.worst_send_ns, w.phase_ns[PHASE_SEND] - w.send_before);
+    w.worst_build_ns = max(w.worst_build_ns, w.phase_ns[PHASE_BUILD] - w.build_before);
+    for step in BUSY_STEPS {
+        if busy >= BUSY_FIRST_NS + step * BUSY_STEP_NS { w.busy_over[step] += 1; }
+    }
     w.ticks_timed += 1;
     if settings.report && w.ticks_timed >= REPORT_TICKS { report(c); }
 }
@@ -519,5 +560,10 @@ thread_fn run(index: i64) {
     let c = Ctx { world: world, net: net, index: index_of_everyone, selection: selection, game: game_state };
     qput(Ready { worker: index });
     qget<Start>();
+    shim::thread_usage(world.usage);
+    if index == 0 && settings.report {
+        var unused: u8[shim::SYS_LINE_BYTES] = [0; shim::SYS_LINE_BYTES];
+        shim::sys_line(shim::LIVE_ROOT, unused);
+    }
     loop { tick(c); }
 }

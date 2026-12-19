@@ -104,6 +104,21 @@ each worker, and the server reports the time spent in each on stderr every 100 t
 5. *build* and *send*: for each of the worker's players, select what they must see, write
    their datagrams, and hand them to the kernel in batches.
 
+Each worker's report line also carries, for the same 100 ticks: the thread's CPU time from
+`getrusage` in microseconds per tick (`cpu u` user, `s` system; the sum is exact, the split
+is the kernel's estimate), its voluntary and involuntary context switches (`csw v`, `i`), the
+CPU it is on and how many different CPUs it started a tick on (`on`, `moved`), the number of
+ticks whose busy time reached 35, 40, 45 and 50 ms (`busy35 .. 40 .. 45 .. 50 ..`), and the
+longest single tick of the send and build phases in microseconds. Worker 0 adds a
+`subota sys` line with what changed on the machine in those 5 seconds: `/proc/stat` jiffies
+for all CPUs (`u` user, `n` nice, `s` system, `i` idle, `w` iowait, `hi` irq, `si` softirq,
+`st` steal) and per CPU as `cN busy/irq+softirq/steal`; `/proc/net/softnet_stat` packets
+processed, dropped and time squeezes (`softnet p d sq`); the `Udp:` counters InErrors,
+RcvbufErrors, SndbufErrors and OutDatagrams (`udp ie rbe sbe out`); and NET_TX and NET_RX
+softirq counts. At startup three `subota env` lines describe the kernel, CPUs, default-route
+network device, socket buffer limits and the buffers the first socket was granted. A value
+that cannot be read prints as `?` at startup and as 0 in the reports.
+
 **Shim.** `shim.c` keeps the three structures that cross threads:
 
 - the *board*: each worker publishes one row per player per tick (id, x, y, flags; 13 bytes,

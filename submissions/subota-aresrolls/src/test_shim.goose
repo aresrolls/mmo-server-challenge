@@ -341,6 +341,106 @@ fn probe(segments: i64, drained: bool) {
           " sink_datagrams_per_s=", (sink.datagrams / seconds) as i64);
 }
 
+fn sys_text(root: const u8[:]) -> u8[>..] {
+    var line: u8[shim::SYS_LINE_BYTES] = [0; shim::SYS_LINE_BYTES];
+    let length = shim::sys_line(root, line);
+    var text: u8[>..] = [];
+    text.append(line[..length]);
+    return text;
+}
+
+fn env_text(root: const u8[:], which: i64) -> u8[>..] {
+    var line: u8[shim::ENV_LINE_BYTES] = [0; shim::ENV_LINE_BYTES];
+    let length = shim::env_line(root, which, line);
+    var text: u8[>..] = [];
+    text.append(line[..length]);
+    return text;
+}
+
+fn fixture_dirs(root: const u8[:]) {
+    for leaf in ["", "/proc", "/proc/net", "/proc/sys", "/proc/sys/net", "/proc/sys/net/core", "/sys", "/sys/class", "/sys/class/net",
+        "/sys/class/net/eth9", "/sys/class/net/eth9/queues", "/sys/kernel", "/sys/kernel/mm", "/sys/kernel/mm/transparent_hugepage",
+        "/sys/devices", "/sys/devices/system", "/sys/devices/system/cpu", "/sys/devices/system/cpu/cpu0", "/sys/devices/system/cpu/cpu0/topology"] {
+        assert(make_dir(str(root, leaf)));
+    }
+}
+
+fn fixture_clear(root: const u8[:]) {
+    for leaf in ["/proc/stat", "/proc/softirqs", "/proc/cpuinfo", "/proc/net/softnet_stat", "/proc/net/snmp", "/proc/net/route",
+        "/proc/sys/net/core/default_qdisc", "/proc/sys/net/core/wmem_max", "/proc/sys/net/core/rmem_max",
+        "/sys/class/net/eth9/mtu", "/sys/class/net/eth9/tx_queue_len", "/sys/class/net/eth9/queues/tx-0", "/sys/class/net/eth9/queues/tx-1",
+        "/sys/class/net/eth9/queues/rx-0", "/sys/kernel/mm/transparent_hugepage/enabled", "/sys/devices/system/cpu/cpu0/topology/thread_siblings_list"] {
+        delete_file(str(root, leaf));
+    }
+    for leaf in ["/sys/devices/system/cpu/cpu0/topology", "/sys/devices/system/cpu/cpu0", "/sys/devices/system/cpu", "/sys/devices/system", "/sys/devices",
+        "/sys/kernel/mm/transparent_hugepage", "/sys/kernel/mm", "/sys/kernel", "/sys/class/net/eth9/queues", "/sys/class/net/eth9", "/sys/class/net",
+        "/sys/class", "/sys", "/proc/sys/net/core", "/proc/sys/net", "/proc/sys", "/proc/net", "/proc", ""] {
+        delete_dir(str(root, leaf));
+    }
+}
+
+fn test_diagnostics() {
+    var usage = shim::Usage { 0, 0, 0, 0, 0 };
+    shim::thread_usage(usage);
+    assert(usage.user_us + usage.system_us > 0 && usage.voluntary >= 0 && usage.involuntary >= 0);
+    assert(usage.cpu >= 0 && shim::cpu_now() >= 0);
+
+    let zeros = "cpu u0 n0 s0 i0 w0 hi0 si0 st0 | | softnet p0 d0 sq0 | udp ie0 rbe0 sbe0 out0 | softirq tx0 rx0";
+    let missing = "/nonexistent/subota";
+    assert(sys_text(missing) == zeros);
+    assert(sys_text(missing) == zeros);
+    assert(find(env_text(missing, 0), " | model ? | siblings0 ? | thp ?") > 0);
+    assert(starts_with(env_text(missing, 1), "dev ? txq ? rxq ? mtu ? txqlen ? | qdisc ? wmem_max ? rmem_max ? | sndbuf "));
+    assert(env_text(missing, 2).len == 0);
+    var long_root: u8[>..] = [];
+    for i in 600 { long_root.push('x'); }
+    assert(sys_text(long_root) == zeros);
+    var tiny: u8[8] = [0; 8];
+    assert(shim::sys_line(missing, tiny) == 7);
+    assert(shim::sys_line(missing, tiny[..1]) == 0);
+
+    let root = str("/tmp/subota-diag-", random_seed());
+    fixture_dirs(root);
+    assert(write_file(str(root, "/proc/stat"), "cpu  100 2 30 1000 5 1 7 3 0 0\ncpu0 60 1 10 500 2 1 3 1 0 0\ncpu1 40 1 20 500 3 0 4 2 0 0\nintr 5 4 3\n"));
+    assert(write_file(str(root, "/proc/net/softnet_stat"), "0000000a 00000001 00000002 00000000\n00000010 00000000 00000001 00000000\n"));
+    assert(write_file(str(root, "/proc/net/snmp"), "Ip: Forwarding\nIp: 1\nUdp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\nUdp: 900 1 5 800 4 3\n"));
+    assert(write_file(str(root, "/proc/softirqs"), "                    CPU0       CPU1\n          HI:          1          2\n      NET_TX:         10         20\n      NET_RX:        100        200\n"));
+    assert(sys_text(root) == "cpu u0 n0 s0 i0 w0 hi0 si0 st0 | c0 0/0/0 c1 0/0/0 | softnet p0 d0 sq0 | udp ie0 rbe0 sbe0 out0 | softirq tx0 rx0");
+    assert(write_file(str(root, "/proc/stat"), "cpu  150 2 50 1400 6 2 17 4 0 0\ncpu0 80 1 20 700 2 2 8 1 0 0\ncpu1 70 1 30 700 4 0 9 3 0 0\ncpu2 9 9 9 9 9 9 9 9 9 9\ncpu99 1 1 1 1 1 1 1 1\nintr 5 4 3\n"));
+    assert(write_file(str(root, "/proc/net/softnet_stat"), "0000001a 00000001 00000004 00000000\n00000020 00000002 00000001 00000000\n"));
+    assert(write_file(str(root, "/proc/net/snmp"), "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\nUdp: 990 1 6 1800 14 3\n"));
+    assert(write_file(str(root, "/proc/softirqs"), "      NET_TX:         15         26\n      NET_RX:        100        500\n"));
+    assert(sys_text(root) == "cpu u50 n0 s20 i400 w1 hi1 si10 st1 | c0 30/6/0 c1 40/5/1 c2 0/0/0 | softnet p32 d2 sq2 | udp ie1 rbe10 sbe0 out1000 | softirq tx11 rx300");
+    assert(write_file(str(root, "/proc/stat"), "cpu  garbage\ncpux 1 2\ncpu"));
+    assert(write_file(str(root, "/proc/net/softnet_stat"), "zz\n\n0000001a\n"));
+    assert(write_file(str(root, "/proc/net/snmp"), "Udp: InErrors\n"));
+    assert(write_file(str(root, "/proc/softirqs"), ""));
+    assert(sys_text(root) == zeros);
+
+    assert(write_file(str(root, "/proc/cpuinfo"), "processor\t: 0\nmodel name\t: Test CPU @ 2.5GHz\nmodel name\t: Other\n"));
+    assert(write_file(str(root, "/sys/devices/system/cpu/cpu0/topology/thread_siblings_list"), "0,4\n"));
+    assert(write_file(str(root, "/sys/kernel/mm/transparent_hugepage/enabled"), "always [madvise] never\n"));
+    assert(find(env_text(root, 0), " | model Test CPU @ 2.5GHz | siblings0 0,4 | thp madvise") > 0);
+    assert(write_file(str(root, "/proc/net/route"), "Iface\tDestination\tGateway\nlo\t0000007F\t00000000\neth9\t00000000\t0101A8C0\n"));
+    assert(write_file(str(root, "/sys/class/net/eth9/mtu"), "9001\n"));
+    assert(write_file(str(root, "/sys/class/net/eth9/tx_queue_len"), "1000\n"));
+    assert(write_file(str(root, "/sys/class/net/eth9/queues/tx-0"), ""));
+    assert(write_file(str(root, "/sys/class/net/eth9/queues/tx-1"), ""));
+    assert(write_file(str(root, "/sys/class/net/eth9/queues/rx-0"), ""));
+    assert(write_file(str(root, "/proc/sys/net/core/default_qdisc"), "fq_codel\n"));
+    assert(write_file(str(root, "/proc/sys/net/core/wmem_max"), "212992\n"));
+    assert(starts_with(env_text(root, 1), "dev eth9 txq 2 rxq 1 mtu 9001 txqlen 1000 | qdisc fq_codel wmem_max 212992 rmem_max ? | sndbuf "));
+    fixture_clear(root);
+    assert(!is_dir(root));
+
+    assert(starts_with(sys_text(shim::LIVE_ROOT), "cpu u0 n0 s0 i0 w0 hi0 si0 st0 | c0 0/0/0"));
+    sleep_ms(120);
+    let live = sys_text(shim::LIVE_ROOT);
+    assert(starts_with(live, "cpu u") && find(live, " | softirq tx") > 0);
+    assert(starts_with(env_text(shim::LIVE_ROOT, 0), "kernel ") && find(env_text(shim::LIVE_ROOT, 0), "kernel ?") < 0);
+    print("diagnostics ok");
+}
+
 fn main() {
     let arguments = args();
     if arguments.len > 1 && arguments[1] == "probe" {
@@ -357,5 +457,6 @@ fn main() {
     test_barrier();
     test_board_capacity();
     test_cadence();
+    test_diagnostics();
     print("all shim tests passed");
 }

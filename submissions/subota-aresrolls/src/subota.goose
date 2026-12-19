@@ -37,6 +37,17 @@ fn fail(message: const u8[:]) {
     exit(1);
 }
 
+fn describe(workers: i64) {
+    var text: u8[>..] = [];
+    var line: u8[shim::ENV_LINE_BYTES] = [0; shim::ENV_LINE_BYTES];
+    for which in shim::ENV_LINES {
+        let length = shim::env_line(shim::LIVE_ROOT, which, line);
+        format(text, "subota env | ", line[..length], "\n");
+    }
+    format(text, "subota env | workers ", workers, " pin ", if worker::settings.pin { 1 } else { 0 }, "\n");
+    write_stderr(text);
+}
+
 fn main() {
     let port = number_setting("PORT", DEFAULT_PORT);
     let workers = clamp(number_setting("SUBOTA_WORKERS", min(DEFAULT_WORKERS, hardware_threads())), 1, worker::WORKER_LIMIT);
@@ -50,6 +61,7 @@ fn main() {
     let fault = rules::load_terrain(worker::terrain, terrain_path);
     if fault != rules::TerrainFault.None { fail(str("terrain file ", terrain_path, " is not a valid map: ", fault)); }
     if !shim::net_open(port, worker::SOCKET_COUNT, workers) { fail(str("cannot bind UDP ports ", port, "..", port + worker::SOCKET_COUNT - 1)); }
+    if worker::settings.report { describe(workers); }
     var threads: i64[>..] = [];
     for index in workers { threads.push(thread_spawn(worker::run, index)); }
     for index in workers { qget<worker::Ready>(); }

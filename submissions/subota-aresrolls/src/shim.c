@@ -7,13 +7,18 @@
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <sched.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,7 +43,12 @@ enum {
     BUS_BYTES_PER_WORKER = 64 << 10,
     DIRECTORY_ENTRIES = 1 << 16,
     DIRECTORY_NAME_BYTES = 16,
-    BARRIER_SPIN_ROUNDS = 200
+    BARRIER_SPIN_ROUNDS = 200,
+    DIAG_CPUS = 64,
+    DIAG_FILE_BYTES = 16384,
+    DIAG_PATH_BYTES = 256,
+    DIAG_WORD_BYTES = 96,
+    DIAG_QUEUES_MAX = 4096
 };
 
 static const int64_t TICK_NS = 50000000;
@@ -742,4 +752,384 @@ void shim_stats_reset(void) {
     }
     atomic_store(&gso_fallbacks, 0);
     atomic_store(&ticks_skipped, 0);
+}
+
+typedef struct __attribute__((packed)) {
+    int64_t user_us;
+    int64_t system_us;
+    int64_t voluntary;
+    int64_t involuntary;
+    int64_t cpu;
+} thread_usage;
+
+typedef struct {
+    bool ok;
+    uint64_t total[8];
+    uint64_t busy[DIAG_CPUS];
+    uint64_t irq[DIAG_CPUS];
+    uint64_t steal[DIAG_CPUS];
+    uint64_t present;
+} cpu_sample;
+
+typedef struct { bool ok; uint64_t value[3]; } softnet_sample;
+typedef struct { bool ok; uint64_t value[4]; } udp_sample;
+typedef struct { bool ok; uint64_t value[2]; } softirq_sample;
+
+typedef struct {
+    cpu_sample cpu;
+    softnet_sample softnet;
+    udp_sample udp;
+    softirq_sample softirq;
+} sys_sample;
+
+typedef struct { char *data; int64_t room; int64_t used; } text_out;
+
+static const char *const UDP_FIELDS[4] = { "InErrors", "RcvbufErrors", "SndbufErrors", "OutDatagrams" };
+
+static sys_sample sys_previous;
+
+int64_t shim_cpu_now(void) {
+    return sched_getcpu();
+}
+
+void shim_thread_usage(thread_usage *out) {
+    thread_usage usage;
+    memset(&usage, 0, sizeof usage);
+    struct rusage spent;
+    if (getrusage(RUSAGE_THREAD, &spent) == 0) {
+        usage.user_us = (int64_t)spent.ru_utime.tv_sec * 1000000 + spent.ru_utime.tv_usec;
+        usage.system_us = (int64_t)spent.ru_stime.tv_sec * 1000000 + spent.ru_stime.tv_usec;
+        usage.voluntary = spent.ru_nvcsw;
+        usage.involuntary = spent.ru_nivcsw;
+    }
+    usage.cpu = sched_getcpu();
+    memcpy(out, &usage, sizeof usage);
+}
+
+static void text_add(text_out *out, const char *format, ...) __attribute__((format(printf, 2, 3)));
+
+static void text_add(text_out *out, const char *format, ...) {
+    int64_t left = out->room - out->used;
+    if (left <= 1) return;
+    va_list arguments;
+    va_start(arguments, format);
+    int wrote = vsnprintf(out->data + out->used, (size_t)left, format, arguments);
+    va_end(arguments);
+    if (wrote < 0) return;
+    out->used += wrote < left ? wrote : left - 1;
+}
+
+static int64_t diag_read(const_byte_slice root, const char *path, char *buffer, int64_t room) {
+    buffer[0] = 0;
+    char full[DIAG_PATH_BYTES];
+    size_t tail = strlen(path);
+    if (root.len < 0 || (size_t)root.len + tail + 1 > sizeof full) return 0;
+    if (root.len > 0) memcpy(full, root.data, (size_t)root.len);
+    memcpy(full + root.len, path, tail + 1);
+    int fd = open(full, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return 0;
+    int64_t used = 0;
+    while (used < room - 1) {
+        ssize_t got = read(fd, buffer + used, (size_t)(room - 1 - used));
+        if (got <= 0) break;
+        used += got;
+    }
+    close(fd);
+    buffer[used] = 0;
+    return used;
+}
+
+static bool diag_exists(const_byte_slice root, const char *path) {
+    char full[DIAG_PATH_BYTES];
+    size_t tail = strlen(path);
+    if (root.len < 0 || (size_t)root.len + tail + 1 > sizeof full) return false;
+    if (root.len > 0) memcpy(full, root.data, (size_t)root.len);
+    memcpy(full + root.len, path, tail + 1);
+    return access(full, F_OK) == 0;
+}
+
+static const char *line_next(const char *at) {
+    const char *end = strchr(at, '\n');
+    return end ? end + 1 : at + strlen(at);
+}
+
+static bool number_next(const char **at, int base, uint64_t *value) {
+    const char *p = *at;
+    while (*p == ' ' || *p == '\t') p++;
+    char *end;
+    errno = 0;
+    unsigned long long parsed = strtoull(p, &end, base);
+    if (end == p || *p == '-' || *p == '+') return false;
+    *at = end;
+    *value = parsed;
+    return true;
+}
+
+static int64_t word_next(const char **at, char *word, int64_t room) {
+    const char *p = *at;
+    while (*p == ' ' || *p == '\t') p++;
+    int64_t length = 0;
+    while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
+        if (length < room - 1) word[length++] = *p;
+        p++;
+    }
+    word[length] = 0;
+    *at = p;
+    return length;
+}
+
+static void cpu_sample_read(const_byte_slice root, cpu_sample *out) {
+    char text[DIAG_FILE_BYTES];
+    memset(out, 0, sizeof *out);
+    if (diag_read(root, "/proc/stat", text, sizeof text) == 0) return;
+    for (const char *line = text; *line; line = line_next(line)) {
+        if (strncmp(line, "cpu", 3) != 0) continue;
+        const char *at = line + 3;
+        uint64_t index = 0;
+        bool whole = *at == ' ';
+        if (!whole && !number_next(&at, 10, &index)) continue;
+        uint64_t field[8] = { 0 };
+        int count = 0;
+        while (count < 8 && number_next(&at, 10, &field[count])) count++;
+        if (count < 4) continue;
+        if (whole) {
+            memcpy(out->total, field, sizeof field);
+            out->ok = true;
+        } else if (index < DIAG_CPUS) {
+            out->busy[index] = field[0] + field[1] + field[2];
+            out->irq[index] = field[5] + field[6];
+            out->steal[index] = field[7];
+            out->present |= 1ull << index;
+        }
+    }
+}
+
+static void softnet_sample_read(const_byte_slice root, softnet_sample *out) {
+    char text[DIAG_FILE_BYTES];
+    memset(out, 0, sizeof *out);
+    if (diag_read(root, "/proc/net/softnet_stat", text, sizeof text) == 0) return;
+    for (const char *line = text; *line; line = line_next(line)) {
+        const char *at = line;
+        uint64_t field[3];
+        if (!number_next(&at, 16, &field[0]) || !number_next(&at, 16, &field[1]) || !number_next(&at, 16, &field[2])) continue;
+        for (int i = 0; i < 3; i++) out->value[i] += field[i];
+        out->ok = true;
+    }
+}
+
+static void udp_sample_read(const_byte_slice root, udp_sample *out) {
+    char text[DIAG_FILE_BYTES];
+    memset(out, 0, sizeof *out);
+    if (diag_read(root, "/proc/net/snmp", text, sizeof text) == 0) return;
+    const char *names = NULL;
+    const char *values = NULL;
+    for (const char *line = text; *line; line = line_next(line)) {
+        if (strncmp(line, "Udp:", 4) != 0) continue;
+        if (!names) names = line + 4;
+        else { values = line + 4; break; }
+    }
+    if (!names || !values) return;
+    for (;;) {
+        char name[DIAG_WORD_BYTES];
+        uint64_t value;
+        if (word_next(&names, name, sizeof name) == 0 || !number_next(&values, 10, &value)) break;
+        for (int i = 0; i < 4; i++) {
+            if (strcmp(name, UDP_FIELDS[i]) == 0) { out->value[i] = value; out->ok = true; }
+        }
+    }
+}
+
+static void softirq_sample_read(const_byte_slice root, softirq_sample *out) {
+    char text[DIAG_FILE_BYTES];
+    memset(out, 0, sizeof *out);
+    if (diag_read(root, "/proc/softirqs", text, sizeof text) == 0) return;
+    for (const char *line = text; *line; line = line_next(line)) {
+        const char *at = line;
+        char name[DIAG_WORD_BYTES];
+        word_next(&at, name, sizeof name);
+        int slot = strcmp(name, "NET_TX:") == 0 ? 0 : strcmp(name, "NET_RX:") == 0 ? 1 : -1;
+        if (slot < 0) continue;
+        uint64_t value;
+        while (number_next(&at, 10, &value)) out->value[slot] += value;
+        out->ok = true;
+    }
+}
+
+static uint64_t grown(bool comparable, uint64_t now, uint64_t before) {
+    return comparable && now > before ? now - before : 0;
+}
+
+int64_t shim_sys_line(const_byte_slice root, byte_slice line) {
+    if (!line.data || line.len < 2) return 0;
+    sys_sample now;
+    cpu_sample_read(root, &now.cpu);
+    softnet_sample_read(root, &now.softnet);
+    udp_sample_read(root, &now.udp);
+    softirq_sample_read(root, &now.softirq);
+    const sys_sample *before = &sys_previous;
+    text_out out = { (char *)line.data, line.len, 0 };
+    bool same = now.cpu.ok && before->cpu.ok;
+    text_add(&out, "cpu u%llu n%llu s%llu i%llu w%llu hi%llu si%llu st%llu |",
+        (unsigned long long)grown(same, now.cpu.total[0], before->cpu.total[0]),
+        (unsigned long long)grown(same, now.cpu.total[1], before->cpu.total[1]),
+        (unsigned long long)grown(same, now.cpu.total[2], before->cpu.total[2]),
+        (unsigned long long)grown(same, now.cpu.total[3], before->cpu.total[3]),
+        (unsigned long long)grown(same, now.cpu.total[4], before->cpu.total[4]),
+        (unsigned long long)grown(same, now.cpu.total[5], before->cpu.total[5]),
+        (unsigned long long)grown(same, now.cpu.total[6], before->cpu.total[6]),
+        (unsigned long long)grown(same, now.cpu.total[7], before->cpu.total[7]));
+    for (int i = 0; i < DIAG_CPUS; i++) {
+        if (!(now.cpu.present >> i & 1)) continue;
+        bool known = same && (before->cpu.present >> i & 1);
+        text_add(&out, " c%d %llu/%llu/%llu", i,
+            (unsigned long long)grown(known, now.cpu.busy[i], before->cpu.busy[i]),
+            (unsigned long long)grown(known, now.cpu.irq[i], before->cpu.irq[i]),
+            (unsigned long long)grown(known, now.cpu.steal[i], before->cpu.steal[i]));
+    }
+    same = now.softnet.ok && before->softnet.ok;
+    text_add(&out, " | softnet p%llu d%llu sq%llu",
+        (unsigned long long)grown(same, now.softnet.value[0], before->softnet.value[0]),
+        (unsigned long long)grown(same, now.softnet.value[1], before->softnet.value[1]),
+        (unsigned long long)grown(same, now.softnet.value[2], before->softnet.value[2]));
+    same = now.udp.ok && before->udp.ok;
+    text_add(&out, " | udp ie%llu rbe%llu sbe%llu out%llu",
+        (unsigned long long)grown(same, now.udp.value[0], before->udp.value[0]),
+        (unsigned long long)grown(same, now.udp.value[1], before->udp.value[1]),
+        (unsigned long long)grown(same, now.udp.value[2], before->udp.value[2]),
+        (unsigned long long)grown(same, now.udp.value[3], before->udp.value[3]));
+    same = now.softirq.ok && before->softirq.ok;
+    text_add(&out, " | softirq tx%llu rx%llu",
+        (unsigned long long)grown(same, now.softirq.value[0], before->softirq.value[0]),
+        (unsigned long long)grown(same, now.softirq.value[1], before->softirq.value[1]));
+    sys_previous = now;
+    return out.used;
+}
+
+static void word_add(text_out *out, const char *label, const char *text, int64_t length) {
+    while (length > 0 && (text[length - 1] == '\n' || text[length - 1] == ' ' || text[length - 1] == '\t')) length--;
+    while (length > 0 && (*text == ' ' || *text == '\t')) { text++; length--; }
+    if (length > DIAG_WORD_BYTES) length = DIAG_WORD_BYTES;
+    for (int64_t i = 0; i < length; i++) {
+        if (text[i] == '\n' || text[i] == 0) { length = i; break; }
+    }
+    if (length <= 0) { text_add(out, "%s ?", label); return; }
+    text_add(out, "%s %.*s", label, (int)length, text);
+}
+
+static void file_add(text_out *out, const char *label, const_byte_slice root, const char *path) {
+    char text[DIAG_PATH_BYTES];
+    int64_t length = diag_read(root, path, text, sizeof text);
+    word_add(out, label, text, length);
+}
+
+static void device_file_add(text_out *out, const char *label, const_byte_slice root, const char *device, const char *leaf) {
+    char path[DIAG_PATH_BYTES];
+    if (!device[0]) { text_add(out, "%s ?", label); return; }
+    snprintf(path, sizeof path, "/sys/class/net/%s/%s", device, leaf);
+    file_add(out, label, root, path);
+}
+
+static void queues_add(text_out *out, const char *label, const_byte_slice root, const char *device, const char *kind) {
+    int count = 0;
+    while (device[0] && count < DIAG_QUEUES_MAX) {
+        char path[DIAG_PATH_BYTES];
+        snprintf(path, sizeof path, "/sys/class/net/%s/queues/%s-%d", device, kind, count);
+        if (!diag_exists(root, path)) break;
+        count++;
+    }
+    if (count == 0) text_add(out, "%s ?", label);
+    else text_add(out, "%s %d", label, count);
+}
+
+static void route_device(const_byte_slice root, char *device, int64_t room) {
+    char text[DIAG_FILE_BYTES];
+    device[0] = 0;
+    if (diag_read(root, "/proc/net/route", text, sizeof text) == 0) return;
+    for (const char *line = line_next(text); *line; line = line_next(line)) {
+        const char *at = line;
+        char name[DIAG_WORD_BYTES];
+        char destination[DIAG_WORD_BYTES];
+        if (word_next(&at, name, sizeof name) == 0 || word_next(&at, destination, sizeof destination) == 0) continue;
+        if (strcmp(destination, "00000000") != 0 || strchr(name, '/') || name[0] == '.') continue;
+        snprintf(device, (size_t)room, "%s", name);
+        return;
+    }
+}
+
+static void model_add(text_out *out, const_byte_slice root) {
+    char text[DIAG_FILE_BYTES];
+    diag_read(root, "/proc/cpuinfo", text, sizeof text);
+    for (const char *line = text; *line; line = line_next(line)) {
+        if (strncmp(line, "model name", 10) != 0) continue;
+        const char *colon = strchr(line, ':');
+        const char *end = line_next(line);
+        if (!colon || colon >= end) break;
+        word_add(out, "model", colon + 1, end - colon - 1);
+        return;
+    }
+    text_add(out, "model ?");
+}
+
+static void thp_add(text_out *out, const_byte_slice root) {
+    char text[DIAG_PATH_BYTES];
+    diag_read(root, "/sys/kernel/mm/transparent_hugepage/enabled", text, sizeof text);
+    const char *open = strchr(text, '[');
+    const char *close = open ? strchr(open, ']') : NULL;
+    if (!close) { text_add(out, "thp ?"); return; }
+    word_add(out, "thp", open + 1, close - open - 1);
+}
+
+static void socket_option_add(text_out *out, const char *label, int option) {
+    int value = 0;
+    socklen_t length = sizeof value;
+    if (socket_count < 1 || getsockopt(sockets[0].fd, SOL_SOCKET, option, &value, &length) != 0) { text_add(out, "%s ?", label); return; }
+    text_add(out, "%s %d", label, value);
+}
+
+int64_t shim_env_line(const_byte_slice root, int64_t which, byte_slice line) {
+    if (!line.data || line.len < 2) return 0;
+    text_out out = { (char *)line.data, line.len, 0 };
+    if (which == 0) {
+        struct utsname names;
+        if (uname(&names) == 0) word_add(&out, "kernel", names.release, (int64_t)strlen(names.release));
+        else text_add(&out, "kernel ?");
+        long online = sysconf(_SC_NPROCESSORS_ONLN);
+        if (online > 0) text_add(&out, " | cpus %ld", online);
+        else text_add(&out, " | cpus ?");
+        cpu_set_t allowed;
+        if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) text_add(&out, " allowed %d", CPU_COUNT(&allowed));
+        else text_add(&out, " allowed ?");
+        text_add(&out, " | ");
+        model_add(&out, root);
+        text_add(&out, " | ");
+        file_add(&out, "siblings0", root, "/sys/devices/system/cpu/cpu0/topology/thread_siblings_list");
+        text_add(&out, " | ");
+        thp_add(&out, root);
+        return out.used;
+    }
+    if (which == 1) {
+        char device[DIAG_WORD_BYTES];
+        route_device(root, device, sizeof device);
+        word_add(&out, "dev", device, (int64_t)strlen(device));
+        text_add(&out, " ");
+        queues_add(&out, "txq", root, device, "tx");
+        text_add(&out, " ");
+        queues_add(&out, "rxq", root, device, "rx");
+        text_add(&out, " ");
+        device_file_add(&out, "mtu", root, device, "mtu");
+        text_add(&out, " ");
+        device_file_add(&out, "txqlen", root, device, "tx_queue_len");
+        text_add(&out, " | ");
+        file_add(&out, "qdisc", root, "/proc/sys/net/core/default_qdisc");
+        text_add(&out, " ");
+        file_add(&out, "wmem_max", root, "/proc/sys/net/core/wmem_max");
+        text_add(&out, " ");
+        file_add(&out, "rmem_max", root, "/proc/sys/net/core/rmem_max");
+        text_add(&out, " | ");
+        socket_option_add(&out, "sndbuf", SO_SNDBUF);
+        text_add(&out, " ");
+        socket_option_add(&out, "rcvbuf", SO_RCVBUF);
+        return out.used;
+    }
+    return 0;
 }
