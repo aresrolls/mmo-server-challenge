@@ -126,7 +126,7 @@ that cannot be read prints as `?` at startup and as 0 in the reports.
   so readers copy a consistent tick without locks;
 - the *bus*: up to 64 KiB of event bytes per worker per tick, published and collected the
   same way. Every worker receives the same concatenation for a tick;
-- the *directory*: id to name, read when a player comes into someone's view (`INFO`).
+- the *directory*: id to name, read the first time a player comes into someone's view (`INFO`).
 
 The barrier spins briefly and then sleeps on a futex. A worker that fails to publish for two
 seconds is marked absent so that the others keep running.
@@ -134,9 +134,23 @@ seconds is marked absent so that the others keep running.
 **Visibility tiers.** The index sorts all rows by grid cell (32-unit cells), so the players
 around a viewer are a few contiguous runs of rows. Each tick a viewer is sent every player
 within 50 units. Every fourth tick, staggered per viewer, it gets a *survey*: every player
-within 150 units. `INFO` and `LEAVE` frames are sent as players enter and leave a viewer's
-sight. Because a row already has the wire layout of a `STATE` record,
+within 150 units. `LEAVE` frames are sent every time a player leaves a viewer's sight.
+Because a row already has the wire layout of a `STATE` record,
 selected runs are copied into the datagram as bytes.
+
+**Names are sent once.** `INFO` is sent once per viewer session per player id: the first
+time that id enters the viewer's sight, always ahead of its first `STATE` record, and not
+again when the same id leaves and comes back. A player who reconnects gets a new id, and a
+viewer who reconnects starts a new session, so both are announced afresh. The server keeps,
+per viewer, one bit for each of the 65,536 id slots (8 KiB, `src/known.goose`). When a
+worker sees a slot come back with a different id it notes the slot in a 256-entry log; each
+viewer clears those bits in its own set the next time somebody enters its sight, and a
+viewer that has fallen more than 256 reuses behind forgets everything instead and is told
+the names again. The client keeps names after `LEAVE` for the whole connection (once it
+holds more than 16,384 it drops the oldest names of players out of sight) and clears them
+when it reconnects. This trades a little time for bytes: with 3,000 bots about half of
+the entries are repeats while the crowd converges on the hotspot, and the reliable lane
+carries 45% fewer announcement bytes in those ticks.
 
 **Datagram trains.** A player's tick is written as a *train*: consecutive `DATA` datagrams
 of one fixed size (1,395 bytes: the 21-byte header, a `STATE` header and 105 records), with
@@ -232,7 +246,7 @@ sudo ./install.sh     # Goose compiler at the pinned commit, C toolchain
 
 `setup.sh` (optional, root) raises three network sysctls. The unit tests are ordinary Goose
 programs: `goose build src/test_game.goose && ./src/test_game`, and likewise for
-`test_rules`, `test_wire`, `test_transport`, `test_vis` and `test_shim`.
+`test_rules`, `test_wire`, `test_transport`, `test_vis`, `test_known` and `test_shim`.
 
 ### Configuration
 

@@ -7,6 +7,7 @@ import wire;
 import rules;
 import transport;
 import vis;
+import known;
 import game_rules;
 import game;
 
@@ -125,6 +126,7 @@ struct Ctx {
     net: transport::Transport&,
     index: vis::Index&,
     selection: vis::Selection&,
+    names: known::Book&,
     game: game::State&,
 }
 
@@ -240,6 +242,7 @@ fn join(c: Ctx, slot: i64, raw_name: const u8[:]) -> bool {
     p.joined = true;
     w.joined += 1;
     shim::dir_put(p.id, p.name);
+    known::open(c.names, slot);
     var greeting: u8[wire::WELCOME_FIXED_SIZE + wire::NAME_MAX + wire::HOTSPOT_FRAME_SIZE] = [0; wire::WELCOME_FIXED_SIZE + wire::NAME_MAX + wire::HOTSPOT_FRAME_SIZE];
     let welcomed = wire::write_welcome(greeting, 0, p.id, w.tick, p.x, p.y, p.name);
     let end = wire::write_hotspot(greeting, welcomed, w.tick, w.spot.x as f32, w.spot.y as f32, rules::HOTSPOT_RADIUS);
@@ -394,6 +397,7 @@ fn announce(c: Ctx, slot: i64) -> bool {
     var name: u8[shim::DIR_NAME_BYTES] = [0; shim::DIR_NAME_BYTES];
     for i in s.enter_count {
         let id = s.enter_ids[i];
+        guard known::learn(c.names, slot, id) else { continue; }
         let length = max(shim::dir_get(id, name), 0);
         at = wire::write_info(w.frames, at, id, name[..length]);
     }
@@ -404,7 +408,7 @@ fn announce(c: Ctx, slot: i64) -> bool {
         for i in done..done + take { at = wire::write_leave_id(w.frames, at, s.leave_ids[i]); }
         done += take;
     }
-    return transport::rel_append(c.net, slot, w.frames[..at]);
+    return at == 0 || transport::rel_append(c.net, slot, w.frames[..at]);
 }
 
 fn serve(c: Ctx, position: i64, slot: i64) {
@@ -550,14 +554,16 @@ thread_fn run(index: i64) {
     var net = transport::Transport { .. };
     var index_of_everyone = vis::Index { .. };
     var selection = vis::Selection { .. };
+    var names = known::Book { .. };
     var game_state = game::State { .. };
     prepare(world, index);
     transport::init(net, random_seed(), random_seed());
     vis::prepare(index_of_everyone);
     vis::prepare(selection);
+    known::prepare(names);
     game::prepare(game_state, index);
     if settings.pin { shim::worker_pin(index % max(hardware_threads(), 1)); }
-    let c = Ctx { world: world, net: net, index: index_of_everyone, selection: selection, game: game_state };
+    let c = Ctx { world: world, net: net, index: index_of_everyone, selection: selection, names: names, game: game_state };
     qput(Ready { worker: index });
     qget<Start>();
     shim::thread_usage(world.usage);

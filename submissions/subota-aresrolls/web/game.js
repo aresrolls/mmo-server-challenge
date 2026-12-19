@@ -42,6 +42,8 @@
 
   const players = new Map();
   const names = new Map();
+  const NAMES_MAX = 16384;
+  const NAMES_KEPT = 12288;
   const bubbles = new Map();
   const floaters = [];
   const pendingCards = new Map();
@@ -148,6 +150,15 @@
     }
     $('losttext').textContent = text;
     el.lost.hidden = false;
+  }
+
+  function rememberName(id, name) {
+    names.set(id, name);
+    if (names.size <= NAMES_MAX) return;
+    for (const known of names.keys()) {
+      if (names.size <= NAMES_KEPT) break;
+      if (!players.has(known)) names.delete(known);
+    }
   }
 
   function resetWorld() {
@@ -276,13 +287,12 @@
         for (let i = 0; i < cnt; i++) {
           const id = v.getUint32(o + 6 + i * 4, true);
           players.delete(id);
-          names.delete(id);
           bubbles.delete(id);
         }
         break;
       }
       case 0x84:
-        names.set(v.getUint32(o, true), readStr(v, o + 4));
+        rememberName(v.getUint32(o, true), readStr(v, o + 4));
         break;
       case 0x85:
         onResult(v.getUint32(o, true), v.getUint16(o + 4, true), u64(v, o + 6));
@@ -1641,7 +1651,6 @@
         for (const [id, p] of players) {
           if (now - p.last > 3000) {
             players.delete(id);
-            names.delete(id);
           }
         }
       }

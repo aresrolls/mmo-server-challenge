@@ -2,6 +2,7 @@ import std;
 import math;
 import binary;
 import vis;
+import known;
 
 let ACTOR_COUNT = 1024;
 let PAIR_COUNT = ACTOR_COUNT * ACTOR_COUNT;
@@ -58,6 +59,7 @@ struct Tally {
     joins:       i64,
     departures:  i64,
     reuses:      i64,
+    names:       i64,
 }
 
 root struct Model {
@@ -73,6 +75,8 @@ root struct Model {
     within_survey: u8[>..]       = [],
     sent_stamp:    i64[>..]      = [],
     bytes:         u8[>..]       = [],
+    sessions:      u32[>..]      = [],
+    named:         u32[>..]      = [],
 }
 
 fn slot_of_actor(actor: i64) -> u32 { (actor * SLOT_STRIDE + actor % SLOT_STRIDE) as u32 }
@@ -86,6 +90,8 @@ fn prepare(model: Model&) {
     model.within_survey.resize(PAIR_COUNT, 0);
     model.sent_stamp.resize(ACTOR_COUNT, 0);
     model.bytes.resize(vis::ROW_CAPACITY * vis::RECORD_SIZE, 0);
+    model.sessions.resize(ACTOR_COUNT, vis::NO_ID);
+    model.named.resize(PAIR_COUNT, vis::NO_ID);
 }
 
 fn reset(model: Model&) {
@@ -97,6 +103,8 @@ fn reset(model: Model&) {
     for &tick in model.last_sent { tick = -1000; }
     for &count in model.within_far { count = 0; }
     for &count in model.within_survey { count = 0; }
+    for &id in model.sessions { id = vis::NO_ID; }
+    for &id in model.named { id = vis::NO_ID; }
 }
 
 fn knows(model: Model&, pair: i64, id: u32) -> bool {
@@ -289,7 +297,13 @@ fn check_record(model: Model&, viewer: i64, record: vis::Row, tally: Tally&) {
     tally.records += 1;
 }
 
-fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, position: i64, tally: Tally&) {
+fn forgets(book: known::Book&, viewer: i64, id: u32) -> bool {
+    let last = book.ids[id & known::SLOT_MASK];
+    let logged = if last != id && last != known::NO_ID { 1 } else { 0 };
+    return book.reuses + logged - book.cursors[viewer] > known::LOG_SIZE;
+}
+
+fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, book: known::Book&, position: i64, tally: Tally&) {
     let viewer = actor_of_id(vis::id_at(index, position));
     let me = model.actors[viewer];
     assert(me.alive && me.id == vis::id_at(index, position));
@@ -301,6 +315,11 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
     assert(selection.survey == survey);
     assert(vis::surveys_now(index, position) == survey);
     if survey { tally.surveys += 1; }
+    if model.sessions[viewer] != me.id {
+        model.sessions[viewer] = me.id;
+        known::open(book, viewer);
+        for other in ACTOR_COUNT { model.named[viewer * ACTOR_COUNT + other] = vis::NO_ID; }
+    }
 
     for n in selection.enter_count {
         let id = selection.enter_ids[n];
@@ -310,6 +329,13 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
         assert(!knows(model, viewer * ACTOR_COUNT + target, id));
         learn(model, viewer * ACTOR_COUNT + target, id);
         tally.enters += 1;
+        if forgets(book, viewer, id) {
+            for other in ACTOR_COUNT { model.named[viewer * ACTOR_COUNT + other] = vis::NO_ID; }
+        }
+        let named = known::learn(book, viewer, id);
+        assert(named == (model.named[viewer * ACTOR_COUNT + target] != id));
+        model.named[viewer * ACTOR_COUNT + target] = id;
+        if named { tally.names += 1; }
     }
     for n in selection.leave_count {
         let id = selection.leave_ids[n];
@@ -374,10 +400,10 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
     }
 }
 
-fn run(model: Model&, index: vis::Index&, selection: vis::Selection&, scenario: Scenario) {
+fn run(model: Model&, index: vis::Index&, selection: vis::Selection&, book: known::Book&, scenario: Scenario) {
     reset(model);
     var r = rng { scenario.seed };
-    var tally = Tally { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var tally = Tally { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     for tick in scenario.ticks {
         model.tick = tick;
         advance(model, r, scenario, tally);
@@ -385,14 +411,15 @@ fn run(model: Model&, index: vis::Index&, selection: vis::Selection&, scenario: 
         vis::rebuild(index, model.board);
         assert(index.row_count == model.board.len);
         track_pairs(model);
-        for position in index.row_count { check_viewer(model, index, selection, position, tally); }
+        for position in index.row_count { check_viewer(model, index, selection, book, position, tally); }
     }
     assert(tally.beyond == 0);
     assert(tally.near_misses == 0 && tally.far_misses == 0);
     assert(tally.near_checks > 0 && tally.far_checks > 0);
     assert(tally.enters > 0 && tally.leaves > 0 && tally.reuses > 0);
+    assert(tally.names > 0 && tally.names < tally.enters);
     print(scenario.name, ": ok, ", tally.selections, " selections, ", tally.surveys, " surveys, ", tally.records, " records, ",
-          tally.enters, " INFO, ", tally.leaves, " LEAVE, ", tally.joins, " joins, ", tally.departures, " departures, ",
+          tally.enters, " enters, ", tally.names, " INFO, ", tally.leaves, " LEAVE, ", tally.joins, " joins, ", tally.departures, " departures, ",
           tally.reuses, " immediate id reuses, bot near ", tally.near_checks - tally.near_misses, "/", tally.near_checks,
           ", bot far ", tally.far_checks - tally.far_misses, "/", tally.far_checks, ", beyond 155.5: ", tally.beyond);
 }
@@ -404,9 +431,11 @@ fn main() {
     prepare(model);
     vis::prepare(index);
     vis::prepare(selection);
-    run(model, index, selection, Scenario { "dense swarm with migration", 11, 420, 900, 1400.0, 130, 900.0, 0.002, 0, 100000 });
-    run(model, index, selection, Scenario { "heavy churn and mass joins", 23, 300, 700, 900.0, 90, 400.0, 0.03, 37, 100000 });
-    run(model, index, selection, Scenario { "whole world with long jumps", 37, 300, 1000, 10000.0, 60, 3000.0, 0.005, 0, 100000 });
-    run(model, index, selection, Scenario { "packed crowd in a corner", 41, 200, 1000, 320.0, 50, 9000.0, 0.01, 53, 100000 });
-    run(model, index, selection, Scenario { "crowd that stops moving", 59, 160, 1000, 500.0, 1000, 0.0, 0.004, 0, 40 });
+    var book = known::Book { .. };
+    known::prepare(book);
+    run(model, index, selection, book, Scenario { "dense swarm with migration", 11, 420, 900, 1400.0, 130, 900.0, 0.002, 0, 100000 });
+    run(model, index, selection, book, Scenario { "heavy churn and mass joins", 23, 300, 700, 900.0, 90, 400.0, 0.03, 37, 100000 });
+    run(model, index, selection, book, Scenario { "whole world with long jumps", 37, 300, 1000, 10000.0, 60, 3000.0, 0.005, 0, 100000 });
+    run(model, index, selection, book, Scenario { "packed crowd in a corner", 41, 200, 1000, 320.0, 50, 9000.0, 0.01, 53, 100000 });
+    run(model, index, selection, book, Scenario { "crowd that stops moving", 59, 160, 1000, 500.0, 1000, 0.0, 0.004, 0, 40 });
 }
