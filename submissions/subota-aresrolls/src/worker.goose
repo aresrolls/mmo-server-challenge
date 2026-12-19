@@ -7,6 +7,7 @@ import wire;
 import rules;
 import transport;
 import vis;
+import game_rules;
 import game;
 
 let SOCKET_COUNT = 16;
@@ -70,6 +71,7 @@ struct Player {
     opened: u32,
     balance: u64,
     name: u8[..16],
+    sheet: play::Sheet,
 }
 
 root struct World {
@@ -112,6 +114,7 @@ struct Ctx {
     net: transport::Transport&,
     index: vis::Index&,
     selection: vis::Selection&,
+    game: game::State&,
 }
 
 fn prepare(w: World&, index: i64) {
@@ -229,7 +232,7 @@ fn join(c: Ctx, slot: i64, raw_name: const u8[:]) -> bool {
     var greeting: u8[wire::WELCOME_FIXED_SIZE + wire::NAME_MAX + wire::HOTSPOT_FRAME_SIZE] = [0; wire::WELCOME_FIXED_SIZE + wire::NAME_MAX + wire::HOTSPOT_FRAME_SIZE];
     let welcomed = wire::write_welcome(greeting, 0, p.id, w.tick, p.x, p.y, p.name);
     let end = wire::write_hotspot(greeting, welcomed, w.tick, w.spot.x as f32, w.spot.y as f32, rules::HOTSPOT_RADIUS);
-    return transport::rel_append(c.net, slot, greeting[..end]);
+    return transport::rel_append(c.net, slot, greeting[..end]) && game::enroll(c, slot);
 }
 
 fn refuse(c: Ctx, slot: i64, opcode: u8, reason: u8) -> bool {
@@ -245,7 +248,7 @@ fn apply_use(c: Ctx, slot: i64, seq: u32) -> bool {
     guard rolled else { return refuse(c, slot, wire::OP_USE, rules::REJECT_USE_TOO_SOON); }
     var frame: u8[wire::RESULT_FRAME_SIZE] = [0; wire::RESULT_FRAME_SIZE];
     wire::write_result(frame, 0, seq, outcome, p.balance);
-    return transport::rel_append(c.net, slot, frame);
+    return transport::rel_append(c.net, slot, frame) && game::sample(c, slot, seq, outcome);
 }
 
 fn apply_layer(c: Ctx, slot: i64, layer: u8) -> bool {
@@ -333,6 +336,7 @@ fn receive(c: Ctx) {
 fn follow_hotspot(c: Ctx) {
     let w .= c.world;
     guard rules::hotspot_follow(w.spot, terrain, w.tick) else { return; }
+    game::period_end(c);
     var frame: u8[wire::HOTSPOT_FRAME_SIZE] = [0; wire::HOTSPOT_FRAME_SIZE];
     wire::write_hotspot(frame, 0, w.tick, w.spot.x as f32, w.spot.y as f32, rules::HOTSPOT_RADIUS);
     for slot in w.players.len {
@@ -505,12 +509,14 @@ thread_fn run(index: i64) {
     var net = transport::Transport { .. };
     var index_of_everyone = vis::Index { .. };
     var selection = vis::Selection { .. };
+    var game_state = game::State { .. };
     prepare(world, index);
     transport::init(net, random_seed(), random_seed());
     vis::prepare(index_of_everyone);
     vis::prepare(selection);
+    game::prepare(game_state, index);
     if settings.pin { shim::worker_pin(index % max(hardware_threads(), 1)); }
-    let c = Ctx { world: world, net: net, index: index_of_everyone, selection: selection };
+    let c = Ctx { world: world, net: net, index: index_of_everyone, selection: selection, game: game_state };
     qput(Ready { worker: index });
     qget<Start>();
     loop { tick(c); }

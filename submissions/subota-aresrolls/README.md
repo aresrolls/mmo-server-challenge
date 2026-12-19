@@ -1,1 +1,236 @@
 # Subota
+
+An entry for the MMO Server Challenge: a UDP game server written in
+[Goose](https://github.com/aardappel/goose) (which compiles to C) with a small C shim for
+sockets, the clock and the few pieces of memory the worker threads share.
+
+## The game
+
+It is the first warm Saturday after the accident, and the institute has sent its students on
+a *subbotnik*: a day of "voluntary" work in the Zone. You are one of them. Somewhere on the
+map a mutant has been sighted. Walk there, collect samples, get paid in food stamps, and try
+to leave before the dosimeter starts singing.
+
+- **The mutant** is the challenge's hotspot. It moves every 60 seconds; everything within 200
+  units of it is contaminated.
+- **Collect a sample** (the core `USE` action, once per second). Every sample is one of six
+  rarity tiers, and within its tier one of several named specimens: 8, 6, 5, 4, 3 and 2 of
+  them, 28 in all. Your **specimen book** records which ones you have found.
+- **Food stamps.** Each sample pays stamps into your **wallet**: 1, 5, 25, 100, 1,000 or
+  10,000 by tier. The wallet is what you spend. The lifetime total (the core balance) only
+  ever grows.
+- **Radiation dose** runs from 0 to 100%. It rises while you stand in the mutant's radius and
+  drains slowly once you leave. Your character glows brighter at 25%, 50% and 80%, and
+  everybody nearby can see it.
+- **Sickness.** Stay at 80% or more for ten seconds in a row and you fall sick. Nothing about
+  it is random. A sick student still walks and collects exactly as before, but the canteen
+  pays only half the stamps per sample until treatment (50 stamps), which also brings the
+  dose back to 40%.
+- **Canteen gear.** Three tiers, bought in order for 100, 500 and 2,500 stamps and kept for
+  the session. Each slows the dose (7, 5 and 3 points per tick instead of 10) and changes how
+  you look to others.
+- **Brigades.** Everyone is assigned to one of eight brigades on joining. Each mutant
+  sighting is a round: when the mutant moves, every player receives a board with the eight
+  brigades' totals, the winning brigade, their own contribution, and the best contributor of
+  the round.
+- **Chat** is local: a message reaches the players within 150 units of the speaker. The one
+  global message is the announcement of a tier-5 find, the rarest sample in the game.
+
+### How to play
+
+Open the browser client (`web/index.html`, served by the challenge's bridge). Walk towards
+the mutant marker, collect while watching the dose, step out of the radius to let it drain,
+spend stamps at the canteen on gear and treatment, and talk to the students around you. The
+names of brigades, gear and specimens are presentation and live in the client
+(`web/data.js`); the server deals only in numbers.
+
+Dose and sickness never affect movement or collection, and every mechanic applies to every
+connection in the same way. The server has no notion of what kind of client is connected.
+
+## Stack
+
+- Server: Goose, pinned to one compiler commit by `install.sh`, built by `build.sh` into
+  `src/subota`. `src/shim.c` (C, Linux) is linked in for `recvmmsg`/`sendmmsg`, UDP GSO, the
+  tick clock, the cross-thread board, bus and name directory, and counters.
+- Client: plain HTML and JavaScript in `web/`, no build step.
+- No terrain file is shipped: the world is the open 10,000 x 10,000 map with a single layer.
+  Players spawn at uniformly random coordinates over the whole map. Nothing is locked.
+
+## Architecture
+
+All of the following is in `src/`; the numbers are the named constants in the source.
+
+**Workers.** The server opens 16 UDP sockets, `PORT` to `PORT+15`. It runs `SUBOTA_WORKERS`
+worker threads (default: the number of hardware threads, at most 8). Socket *s* belongs to
+worker *s mod workers*, so a client, which stays on the port it picked, is always handled by
+the same worker. A worker is a Goose `thread_fn`: it owns its sessions, players and buffers
+outright and shares no Goose memory with any other thread. Player ids carry the owning
+worker's slot range in their low 16 bits and a generation in the high 16.
+
+**One tick** (50 ms, driven by an absolute-deadline sleep in the shim) runs these phases in
+each worker, and the server reports the time spent in each on stderr every 100 ticks:
+
+1. *recv*: drain the worker's sockets with `recvmmsg` in batches of 256 datagrams, run the
+   handshake and reliable-lane bookkeeping, and apply the frames (`HELLO`, `MOVE`, `USE`,
+   `LAYER`, extensions) to the worker's players.
+2. *simulate*: move the players, run the game tick, and publish the worker's rows and events.
+3. *barrier*: wait until every worker has published for this tick, then read everyone's rows
+   and events.
+4. *rebuild*: build this worker's spatial index over all players in the game.
+5. *build* and *send*: for each of the worker's players, select what they must see, write
+   their datagrams, and hand them to the kernel in batches.
+
+**Shim.** `shim.c` keeps the three structures that cross threads:
+
+- the *board*: each worker publishes one row per player per tick (id, x, y, flags; 13 bytes,
+  the same layout as a `STATE` record). Pages are double-buffered and stamped with the tick,
+  so readers copy a consistent tick without locks;
+- the *bus*: up to 64 KiB of event bytes per worker per tick, published and collected the
+  same way. Every worker receives the same concatenation for a tick;
+- the *directory*: id to name, read when a player comes into someone's view (`INFO`).
+
+The barrier spins briefly and then sleeps on a futex. A worker that fails to publish for two
+seconds is marked absent so that the others keep running.
+
+**Visibility tiers.** The index sorts all rows by grid cell (32-unit cells), so the players
+around a viewer are a few contiguous runs of rows. Each tick a viewer is sent every player
+within 50 units. Every fourth tick, staggered per viewer, it gets a *survey*: every player
+within 150 units. `INFO` and `LEAVE` frames are sent as players enter and leave a viewer's
+sight. Because a row already has the wire layout of a `STATE` record,
+selected runs are copied into the datagram as bytes.
+
+**Datagram trains.** A player's tick is written as a *train*: consecutive `DATA` datagrams
+of one fixed size (1,395 bytes: the 21-byte header, a `STATE` header and 105 records), with
+the reliable messages that are due riding at the front and `TICK_END` closing the last one.
+A train that fits in a single datagram is sent as one datagram of its own length. Equal
+segment sizes let a whole train go to the kernel as one `sendmmsg` entry with UDP
+segmentation offload (`UDP_SEGMENT`, up to 40 segments per entry); if the kernel refuses GSO
+the shim falls back to plain datagrams.
+
+**Reliable lane.** Frames are grouped into numbered messages of at most 1,300 bytes, kept in
+a per-session outbox until acknowledged, and resent after 5 ticks. A session that stops
+acknowledging and fills its window of 128 messages is dropped. The handshake is the
+challenge's stateless cookie exchange; no session state exists before `CONNECT` verifies.
+
+**Game layer.** `src/game_rules.goose` holds every constant of the game and its pure rules
+(dose, sickness, purchases, specimens, flags, frame and bus encodings); `src/game.goose`
+connects them to the worker through eight hooks (worker start, join, accepted `USE`,
+extension frame, period change, tick, bus publish, bus receive). Per player and tick the game does one distance test
+against the mutant, one dose update and one flags byte. It sends nothing periodically: the
+client integrates the dose itself between `PROFILE` frames. Everything that crosses workers
+(chat, announcements, round totals, best contributor) travels over the bus as
+self-delimiting records, so all workers compute the same board from the same bytes.
+
+## Extension protocol
+
+Core framing: `u16 len` (bytes after it), `u8 opcode`, payload, little-endian. `str` is
+`u8 n` followed by `n` bytes. All server frames below are sent on the reliable lane.
+
+**Flags byte** (every `STATE` record and `TICK_END`):
+
+| Bits | Meaning |
+|---|---|
+| 0-2 | brigade, 0-7 |
+| 3-4 | gear tier, 0-3 |
+| 5-6 | glow: 0 below 25% dose, 1 below 50%, 2 below 80%, 3 at 80% or more |
+| 7 | sick |
+
+**Client to server**
+
+| Opcode | Name | Payload | Notes |
+|---|---|---|---|
+| `0xA0` | `CHAT` | `str text` | 1 to 80 bytes of valid UTF-8; one message per 40 ticks |
+| `0xA1` | `BUY_GEAR` | `u8 tier` | the next tier only |
+| `0xA2` | `CURE` | none | |
+
+Any other extension opcode is ignored. A `0xA0`-`0xA2` frame with the wrong length is ignored
+as well, as is a chat text that is empty, longer than 80 bytes or not valid UTF-8; none of
+these disconnects the client or answers with a `NOTICE`.
+
+**Server to client**
+
+| Opcode | Name | Payload | Sent |
+|---|---|---|---|
+| `0xB0` | `PROFILE` | `u64 wallet, u32 book, u16 dose, u16 sick_countdown, u8 gear, u8 brigade, u8 sick` | on join, after a purchase, after a cure, on falling sick |
+| `0xB1` | `SAMPLE` | `u32 seq, u8 tier, u8 specimen, u32 gained, u64 wallet, u32 book` | right after the core `RESULT` of every accepted `USE`, in the same tick |
+| `0xB2` | `CHAT` | `u32 id, str text` | to players within 150 units of the speaker, the speaker included |
+| `0xB3` | `ANNOUNCE` | `u32 id, str name, u8 tier, u8 specimen` | to every player when anyone finds a tier-5 sample |
+| `0xB4` | `ROUND` | `u32 period, 8 x u32 totals, u8 winner, u32 yours, u32 best_id, u32 best_score, str best_name` | to every player in the tick the mutant moves |
+| `0xB5` | `NOTICE` | `u8 code` | 1 not enough stamps, 2 gear not available, 3 not sick, 4 chatting too fast |
+
+**Rules and constants** (all in `src/game_rules.goose`)
+
+- Dose is an integer 0..10000. Each tick, after movement, a player within 200 units of the
+  mutant (distance <= 200, computed in `f32` from the positions in `TICK_END` and `HOTSPOT`)
+  gains 10 / 7 / 5 / 3 for gear tier 0 / 1 / 2 / 3; any other player loses 5. The result is
+  clamped to [0, 10000].
+- A healthy player whose dose after the update is >= 8000 on 200 consecutive ticks falls sick
+  on the 200th. The count continues while the dose drains, as long as it stays at or above
+  8000, and restarts from zero once it drops below.
+- `PROFILE.dose` is the dose *before* the update of the tick the frame arrives in; a client
+  applies that tick's update when the tick's `TICK_END` arrives and one update per tick from
+  then on. `sick_countdown` is the number of ticks left until sickness, 0 when not counting.
+- `CURE` costs 50 stamps, clears sickness and sets the dose to 4000.
+- While sick, `gained` is `(reward + 1) / 2` in integers. The core balance is unaffected.
+- Gear costs 100, 500 and 2,500 stamps for tiers 1, 2 and 3, bought in order.
+- Specimens per tier 0..5: 8, 6, 5, 4, 3, 2. Book bit = sum of the sizes of the lower tiers
+  + specimen (tier bases 0, 8, 14, 19, 23, 26). The specimen is drawn uniformly from a
+  generator of its own, after the core outcome roll and never touching the core's generator.
+- Brigades are dealt round-robin per worker in join order.
+- `ROUND.totals` are the sums of core rewards earned by each brigade's players during the
+  period, saturated at `u32`; `winner` is the highest total, lowest index on ties; `yours` is
+  the receiving player's own rewards in the period; the best contributor is the player with
+  the highest such sum who is still connected when the period ends (lowest id on ties; id 0
+  and an empty name when nobody scored).
+
+## Build and run
+
+```bash
+sudo ./install.sh     # Goose compiler at the pinned commit, C toolchain
+./build.sh            # writes src/subota
+./run.sh              # serves UDP on PORT..PORT+15 in the foreground
+```
+
+`setup.sh` (optional, root) raises three network sysctls. The unit tests are ordinary Goose
+programs: `goose build src/test_game.goose && ./src/test_game`, and likewise for
+`test_rules`, `test_wire`, `test_transport`, `test_vis` and `test_shim`.
+
+### Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | 7000 | first of the 16 UDP ports |
+| `HOTSPOT_SEED` | 42 | seed of the mutant's path |
+| `SUBOTA_WORKERS` | hardware threads, at most 8 | worker threads, 1 to 16 |
+| `SUBOTA_PIN` | 0 | non-zero pins worker *i* to CPU *i* |
+| `SUBOTA_REPORT` | 1 | 0 silences the per-phase report on stderr |
+| `SUBOTA_TERRAIN` | `terrain.txt` | terrain map to load; a missing file means the open map |
+| `SUBOTA_CC`, `SUBOTA_CFLAGS` | `cc`, `-O3` | C compiler and flags used by `build.sh` |
+| `GOOSE_PREFIX`, `GOOSE_BUILD_JOBS`, `GOOSE_SKIP_APT` | `/usr/local`, `nproc`, 0 | `install.sh` only |
+
+## Measurements
+
+Nothing here was measured on the official machine. The numbers below come from a shared
+4-core development VM with the server (2 workers) and the load generator (2 threads) on the
+same host over loopback, so they say what the game layer costs relative to the same server
+without it, not what the entry scores.
+
+Load: `tide-bot --mode hold --count 4000 --secs 130 --warmup instant --bot-seed 7
+--threads 2`, `HOTSPOT_SEED=42`. Each build was run twice, alternating. Phase times are
+microseconds per tick per worker, averaged over the server's reports for ticks 700 to 3000.
+
+| Build | Result | simulate | recv | build | send | bytes/player/s | datagrams received |
+|---|---|---|---|---|---|---|---|
+| core only, run 1 | PASS | 41 | 344 | 1264 | 5326 | 10,594 | 1,668,683 |
+| core only, run 2 | PASS | 47 | 370 | 2059 | 7869 | 10,875 | 1,661,864 |
+| with the game, run 1 | PASS | 65 | 415 | 1671 | 6444 | 10,948 | 1,836,494 |
+| with the game, run 2 | PASS | 60 | 447 | 1660 | 6618 | 10,656 | 1,888,460 |
+
+The simulate phase, where the per-player game work runs, grew by about 20 microseconds per
+tick for 2,000 players per worker. Bytes per player and the build and send phases differ
+between two runs of the same build by more than they differ between builds. The server
+received about 12% more datagrams with the game: every reliable game frame (`SAMPLE`,
+`ANNOUNCE`, `ROUND`, `PROFILE`) is acknowledged by its receiver.
+
+The conformance check (`tide-bot --mode check --count 200 --secs 120`) passes with 4 workers
+on the open map.
