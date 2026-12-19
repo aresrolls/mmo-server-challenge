@@ -24,16 +24,26 @@ fn stand(s: play::Sheet&, inside: bool, ticks: i64) -> i64 {
     return sick_at;
 }
 
+fn follow(s: play::Sheet&, inside: i64, outside: i64, visits: i64) -> i64, i64 {
+    for visit in visits {
+        for tick in inside + outside {
+            if play::expose(s, tick < inside) { return visit, tick + 1; }
+        }
+    }
+    return -1, 0;
+}
+
 fn test_constants() {
     check(play::OP_CHAT == 0xA0 && play::OP_BUY_GEAR == 0xA1 && play::OP_CURE == 0xA2, "client opcodes");
     check(play::OP_PROFILE == 0xB0 && play::OP_SAMPLE == 0xB1 && play::OP_HEARD == 0xB2 && play::OP_ANNOUNCE == 0xB3 &&
           play::OP_ROUND == 0xB4 && play::OP_NOTICE == 0xB5, "server opcodes");
     check(play::OP_CHAT >= wire::EXTENSION_FIRST && play::OP_NOTICE <= wire::EXTENSION_LAST, "opcodes are extensions");
-    check(play::DOSE_GAIN[0] == 10 && play::DOSE_GAIN[1] == 7 && play::DOSE_GAIN[2] == 5 && play::DOSE_GAIN[3] == 3, "dose gain per gear tier");
-    check(play::DOSE_DRAIN == 5 && play::DOSE_MAX == 10000 && play::DOSE_SICK == 8000 && play::SICK_TICKS == 200, "dose limits");
-    check(play::DOSE_RECOVER == 2500 && play::DOSE_RECOVER == play::DOSE_GLOW_FAINT && play::CURE_DOSE >= play::DOSE_RECOVER, "sickness passes where the glow ends, and a cure leaves the dose above that");
+    check(play::DOSE_GAIN[0] == 6 && play::DOSE_GAIN[1] == 5 && play::DOSE_GAIN[2] == 4 && play::DOSE_GAIN[3] == 3, "dose gain per gear tier");
+    check(play::DOSE_DRAIN == 2 && play::DOSE_DRAIN_SICK == 6 && play::DOSE_DRAIN_SICK >= play::DOSE_GAIN[0], "dose drains 2 per tick, 6 while sick, and the sick drain is no slower than the fastest gain");
+    check(play::DOSE_MAX == 10000 && play::DOSE_SICK == 8000 && play::SICK_TICKS == 300, "dose limits");
+    check(play::DOSE_RECOVER == 2500 && play::DOSE_RECOVER == play::DOSE_GLOW_FAINT && play::CURE_DOSE < play::DOSE_RECOVER, "sickness passes where the glow ends, and a cure leaves the dose below that");
     check(play::GEAR_PRICES[1] == 100 && play::GEAR_PRICES[2] == 500 && play::GEAR_PRICES[3] == 2500, "gear prices");
-    check(play::CURE_PRICE == 50 && play::CURE_DOSE == 4000, "cure price and dose");
+    check(play::CURE_PRICE == 50 && play::CURE_DOSE == 2000, "cure price and dose");
     check(play::CHAT_BYTES_MAX == 80 && play::CHAT_COOLDOWN_TICKS == 40 && play::CHAT_RANGE == 150.0, "chat limits");
     check(play::MUTANT_RADIUS == 200.0, "mutant radius is the hotspot radius");
     var first = 0;
@@ -53,15 +63,24 @@ fn test_dose() {
     stand(s, false, 10);
     check(s.dose == 0, "dose does not fall below zero");
     stand(s, true, 1);
-    check(s.dose == 10, "tier 0 gains 10 per tick inside");
+    check(s.dose == 6, "tier 0 gains 6 per tick inside");
     stand(s, false, 1);
-    check(s.dose == 5, "dose drains 5 per tick outside");
+    check(s.dose == 4, "dose drains 2 per tick outside");
+    stand(s, false, 2);
     stand(s, false, 1);
-    stand(s, false, 1);
-    check(s.dose == 0, "drain stops at zero from 5");
-    s.dose = 3;
+    check(s.dose == 0, "drain stops at zero from 2");
+    s.dose = 1;
     stand(s, false, 1);
     check(s.dose == 0, "drain clamps a dose below the drain step");
+    var ill = play::enroll(0);
+    ill.sick = true;
+    ill.dose = 9000;
+    stand(ill, false, 1);
+    check(ill.dose == 8994 && ill.sick, "a sick player's dose drains 6 per tick outside");
+    stand(ill, true, 1);
+    check(ill.dose == 9000, "a sick player gains like anyone else inside");
+    ill.dose = 4;
+    check(stand(ill, false, 1) == 1 && ill.dose == 0 && !ill.sick, "the sick drain clamps at zero too");
     for tier: u8 in 0..4 {
         var t = play::enroll(0);
         t.gear = tier;
@@ -70,7 +89,7 @@ fn test_dose() {
     }
     var full = play::enroll(0);
     full.sick = true;
-    stand(full, true, 1500);
+    stand(full, true, 2000);
     check(full.dose == 10000, "dose clamps at 10000");
     full.gear = 1;
     full.dose = 9996;
@@ -85,43 +104,53 @@ fn test_dose() {
 fn test_sickness() {
     var s = play::enroll(0);
     let sick_at = stand(s, true, 2000);
-    check(sick_at == 999, "tier 0 falls sick on tick 999: 800 ticks to 8000 then the 200th tick at or above it");
+    check(sick_at == 1633, "tier 0 falls sick on tick 1633: 1334 ticks to 8004 then the 300th tick at or above 8000");
     check(s.sick && s.hot_ticks == 0, "sick flag set and counter cleared");
     check(play::sick_countdown(s) == 0, "no countdown while sick");
 
     var t = play::enroll(0);
-    stand(t, true, 799);
-    check(t.dose == 7990 && play::sick_countdown(t) == 0, "no countdown below 8000");
+    stand(t, true, 1333);
+    check(t.dose == 7998 && play::sick_countdown(t) == 0, "no countdown below 8000");
     stand(t, true, 1);
-    check(t.dose == 8000 && t.hot_ticks == 1 && play::sick_countdown(t) == 199, "countdown starts at 199 on reaching 8000");
-    stand(t, true, 198);
-    check(!t.sick && play::sick_countdown(t) == 1, "one tick left after 199 ticks at or above 8000");
-    check(stand(t, false, 1) == 1 && t.dose == 9975, "the 200th tick counts outside the radius too");
+    check(t.dose == 8004 && t.hot_ticks == 1 && play::sick_countdown(t) == 299, "countdown starts at 299 on reaching 8000");
+    stand(t, true, 298);
+    check(!t.sick && play::sick_countdown(t) == 1, "one tick left after 299 ticks at or above 8000");
+    check(stand(t, false, 1) == 1 && t.dose == 9790, "the 300th tick counts outside the radius too, and still drains at the healthy rate");
+    stand(t, false, 1);
+    check(t.dose == 9784, "from the next tick on the dose drains at the sick rate");
 
     var u = play::enroll(0);
-    stand(u, true, 801);
+    stand(u, true, 1334);
     stand(u, false, 2);
-    check(u.dose == 8000 && u.hot_ticks == 4 && play::sick_countdown(u) == 196, "draining at or above 8000 keeps counting");
+    check(u.dose == 8000 && u.hot_ticks == 3 && play::sick_countdown(u) == 297, "draining at or above 8000 keeps counting");
     stand(u, false, 1);
-    check(!u.sick && u.dose == 7995 && u.hot_ticks == 0 && play::sick_countdown(u) == 0, "dropping below 8000 resets the countdown");
-    check(stand(u, true, 300) == 200, "the countdown starts over: back at 8005 on the first tick, sick on the 200th");
+    check(!u.sick && u.dose == 7998 && u.hot_ticks == 0 && play::sick_countdown(u) == 0, "dropping below 8000 resets the countdown");
+    check(stand(u, true, 400) == 300, "the countdown starts over: back at 8004 on the first tick, sick on the 300th");
+
+    var leaver = play::enroll(0);
+    stand(leaver, true, 1408);
+    check(leaver.dose == 8448 && leaver.hot_ticks == 75, "75 ticks into the countdown at dose 8448");
+    check(stand(leaver, false, 225) < 0 && !leaver.sick && leaver.dose == 7998 && leaver.hot_ticks == 0, "stepping out within 75 ticks of reaching 8000 drains below it one tick before the countdown ends");
+    var lingerer = play::enroll(0);
+    stand(lingerer, true, 1409);
+    check(stand(lingerer, false, 225) == 224 && lingerer.sick, "one tick later is too late: sick on the walk out");
 
     var geared = play::enroll(0);
     geared.gear = 3;
-    check(stand(geared, true, 4000) == 2866, "tier 3 gear: 2667 ticks to 8001 then 199 more");
+    check(stand(geared, true, 4000) == 2966, "tier 3 gear: 2667 ticks to 8001 then 299 more");
 
     var edge = play::enroll(0);
     edge.dose = 9990;
     stand(edge, true, 100);
-    stand(edge, false, 99);
-    check(edge.hot_ticks == 199 && !edge.sick && edge.dose == 9505, "draining above 8000 keeps counting");
+    stand(edge, false, 199);
+    check(edge.hot_ticks == 299 && !edge.sick && edge.dose == 9602, "draining above 8000 keeps counting");
     check(stand(edge, false, 1) == 1, "sick outside the radius while the dose stays at or above 8000");
 }
 
 fn test_recovery() {
     var camper = play::enroll(0);
-    stand(camper, true, 999);
-    check(camper.sick && camper.dose == 9990, "camper is sick after 999 ticks inside");
+    stand(camper, true, 1633);
+    check(camper.sick && camper.dose == 9798, "camper is sick after 1633 ticks inside");
     var turns = 0;
     for tick in 5000 {
         if play::expose(camper, true) { turns += 1; }
@@ -129,35 +158,37 @@ fn test_recovery() {
     check(camper.sick && turns == 0 && camper.dose == 10000, "sickness never passes inside the radius");
 
     var recovered_at = -1;
-    for tick in 1500 {
+    for tick in 1250 {
         if play::expose(camper, false) && recovered_at < 0 { recovered_at = tick + 1; }
     }
-    check(recovered_at < 0 && camper.sick && camper.dose == 2500, "still sick after 1500 ticks outside, at exactly 2500");
+    check(recovered_at < 0 && camper.sick && camper.dose == 2500, "still sick after 1250 ticks outside, at exactly 2500");
     check(play::flags(camper) & play::FLAG_SICK != 0 && (play::flags(camper) >> 5) & 3 == 1, "a sick player always glows");
-    check(play::expose(camper, false) && !camper.sick && camper.dose == 2495, "sickness passes on the first tick below 2500, the 1501st outside from a full dose");
+    check(play::expose(camper, false) && !camper.sick && camper.dose == 2494, "sickness passes on the first tick below 2500, the 1251st outside from a full dose");
     check(play::flags(camper) == 0 && camper.hot_ticks == 0 && play::sick_countdown(camper) == 0, "a recovered player shows neither sickness nor glow");
     check(!play::expose(camper, false) && !camper.sick, "recovery is reported once");
     check(play::cure(camper) == play::NOTICE_NOT_SICK, "nothing to cure after recovering");
 
-    camper.dose = 2495;
-    check(stand(camper, true, 2000) == 750, "falls sick again: 551 ticks back to 8005 then 199 more");
+    stand(camper, false, 1);
+    check(camper.dose == 2490, "once recovered the dose drains 2 per tick again");
+    camper.dose = 2494;
+    check(stand(camper, true, 2000) == 1217, "falls sick again: 918 ticks back to 8002 then 299 more");
 
     var visitor = play::enroll(0);
-    stand(visitor, true, 999);
+    stand(visitor, true, 1633);
     stand(visitor, false, 1000);
-    check(visitor.sick && visitor.dose == 4990, "1000 ticks outside are not enough");
+    check(visitor.sick && visitor.dose == 3798, "1000 ticks outside are not enough");
     turns = 0;
     for tick in 300 {
         if play::expose(visitor, true) { turns += 1; }
     }
-    check(visitor.sick && turns == 0 && visitor.dose == 7990, "coming back early keeps the sickness and reports nothing");
+    check(visitor.sick && turns == 0 && visitor.dose == 5598, "coming back early keeps the sickness and reports nothing");
 
     var patient = play::enroll(0);
-    stand(patient, true, 999);
+    stand(patient, true, 1633);
     patient.wallet = 60;
     let before, halved = play::collect(patient, 3, 0);
     check(halved == 50, "sick pay is halved");
-    stand(patient, false, 1498);
+    stand(patient, false, 1216);
     let waiting, still_halved = play::collect(patient, 3, 0);
     check(patient.sick && still_halved == 50, "pay stays halved until the sickness passes");
     stand(patient, false, 1);
@@ -165,10 +196,11 @@ fn test_recovery() {
     check(!patient.sick && full == 100 && patient.wallet == 260, "pay is whole again after recovering without treatment, and the wallet was never charged");
 
     var buyer = play::enroll(0);
-    stand(buyer, true, 999);
+    stand(buyer, true, 1633);
     buyer.wallet = 50;
-    check(play::cure(buyer) == play::NOTICE_NONE && !buyer.sick && buyer.dose == 4000 && buyer.wallet == 0, "treatment still works at once");
-    check(!play::expose(buyer, false) && !buyer.sick && buyer.dose == 3995, "a treated player is not reported as recovering");
+    check(play::cure(buyer) == play::NOTICE_NONE && !buyer.sick && buyer.dose == 2000 && buyer.wallet == 0, "treatment still works at once");
+    check(play::flags(buyer) == 0, "a treated player shows neither sickness nor glow");
+    check(!play::expose(buyer, false) && !buyer.sick && buyer.dose == 1998, "a treated player is not reported as recovering and drains at the healthy rate");
 
     var darter = play::enroll(0);
     var darter_sick = false;
@@ -176,30 +208,69 @@ fn test_recovery() {
     for visit in 40 {
         if stand(darter, true, 300) >= 0 { darter_sick = true; }
         darter_peak = max(darter_peak, darter.dose);
-        if stand(darter, false, 600) >= 0 { darter_sick = true; }
+        if stand(darter, false, 900) >= 0 { darter_sick = true; }
     }
-    check(!darter_sick && darter_peak == 3000 && darter.dose == 0, "15 s in and 30 s out, 40 times: never sick, peak dose 3000");
+    check(!darter_sick && darter_peak == 1800 && darter.dose == 0, "15 s of every round inside, 40 rounds: never sick, peak dose 1800");
 
     var regular = play::enroll(0);
-    var regular_sick_visit = -1;
+    let regular_visit, regular_tick = follow(regular, 640, 560, 12);
+    check(regular_visit == 2 && regular_tick == 726 && regular.sick, "32 s in and 28 s out every round: sick in the third round, on the walk to the fourth");
+    stand(regular, false, 474);
     var regular_recoveries = 0;
     for visit in 12 {
-        if stand(regular, true, 640) >= 0 && regular_sick_visit < 0 { regular_sick_visit = visit; }
-        for tick in 550 {
-            if play::expose(regular, false) && !regular.sick { regular_recoveries += 1; }
+        if stand(regular, true, 640) >= 0 { regular_recoveries += 1; }
+        if stand(regular, false, 560) >= 0 { regular_recoveries += 1; }
+    }
+    check(regular.sick && regular_recoveries == 0 && regular.dose == 6640, "following on while sick never recovers: the dose swings between 6640 and 10000");
+    check(stand(regular, false, 600) < 0 && regular.sick && regular.dose == 3040, "arriving 30 s late is not quite break enough");
+    check(stand(regular, false, 600) == 91 && !regular.sick, "arriving 35 s late is: recovered 691 ticks into the break");
+
+    var punctual = play::enroll(0);
+    let ordinary_visit, ordinary_tick = follow(punctual, 600, 600, 60);
+    check(ordinary_visit == 3 && ordinary_tick == 433, "30 s in and 30 s out every round: sick in the fourth round");
+    var tardy = play::enroll(0);
+    let late_visit, late_tick = follow(tardy, 560, 640, 60);
+    check(late_visit == 3 && late_tick == 593, "28 s in and 32 s out every round: sick after the fourth round");
+    var cautious = play::enroll(0);
+    let careful_visit, careful_tick = follow(cautious, 450, 750, 60);
+    check(careful_visit == 5 && careful_tick == 633, "leaving 9 s early every round: sick after the sixth round, twice as long as never leaving");
+    var brief = play::enroll(0);
+    let brief_visit, brief_tick = follow(brief, 400, 800, 60);
+    check(brief_visit == 8, "20 s in and 40 s out: sick after the ninth round");
+
+    let ladder_tight: i64[4] = [2, 3, 5, 9];
+    let ladder_ordinary: i64[4] = [3, 4, 5, 11];
+    let ladder_careful: i64[4] = [5, 9, 22, -1];
+    for tier: u8 in 0..4 {
+        var tight = play::enroll(0);
+        var ordinary = play::enroll(0);
+        var careful = play::enroll(0);
+        tight.gear = tier;
+        ordinary.gear = tier;
+        careful.gear = tier;
+        let tight_visit, tight_tick = follow(tight, 640, 560, 60);
+        let wide_visit, wide_tick = follow(ordinary, 600, 600, 60);
+        let early_visit, early_tick = follow(careful, 450, 750, 60);
+        check(tight_visit == ladder_tight[tier] && wide_visit == ladder_ordinary[tier] && early_visit == ladder_careful[tier],
+              str("gear tier ", tier, " follower first falls sick in visits ", tight_visit, " / ", wide_visit, " / ", early_visit, " (32, 30 and 22.5 s inside per round, counted from 0)"));
+    }
+
+    var treated = play::enroll(0);
+    treated.wallet = 200;
+    var cured_in: i64[..8] = [];
+    for visit in 12 {
+        for tick in 1200 {
+            if play::expose(treated, tick < 640) && play::cure(treated) == play::NOTICE_NONE { cured_in.push(visit); }
         }
     }
-    check(regular_sick_visit == 1 && regular.sick && regular_recoveries == 0, "32 s in and 27.5 s out every round: sick in the second visit and never recovering on such short breaks");
-    for tick in 1750 {
-        if play::expose(regular, false) && !regular.sick { regular_recoveries += 1; }
-    }
-    check(!regular.sick && regular_recoveries == 1, "skipping one round is break enough to recover");
+    check(cured_in.len == 4 && cured_in[0] == 2 && cured_in[1] == 5 && cured_in[2] == 8 && cured_in[3] == 11 && treated.wallet == 0,
+          "a follower who pays for treatment at once is sick again three rounds later, every time");
 
     var geared = play::enroll(0);
     geared.gear = 3;
     stand(geared, true, 3366);
     check(geared.sick && geared.dose == 10000, "tier 3 gear falls sick too in the end");
-    check(stand(geared, false, 1501) == 1501 && !geared.sick, "gear does not change the recovery");
+    check(stand(geared, false, 1251) == 1251 && !geared.sick, "gear does not change the recovery");
 }
 
 fn spread(members: u32[8]) -> u32 {
@@ -315,7 +386,7 @@ fn test_purchases() {
     p.wallet = 49;
     check(play::cure(p) == play::NOTICE_NOT_ENOUGH_STAMPS && p.sick && p.dose == 9000, "cure with 49 stamps");
     p.wallet = 50;
-    check(play::cure(p) == play::NOTICE_NONE && !p.sick && p.dose == 4000 && p.wallet == 0 && p.hot_ticks == 0, "cure costs 50 and sets the dose to 4000");
+    check(play::cure(p) == play::NOTICE_NONE && !p.sick && p.dose == 2000 && p.wallet == 0 && p.hot_ticks == 0, "cure costs 50 and sets the dose to 2000");
     check(play::cure(p) == play::NOTICE_NOT_SICK, "cure twice");
 }
 
@@ -435,7 +506,7 @@ fn test_frames() {
     s.dose = 8100;
     s.hot_ticks = 30;
     s.gear = 2;
-    let profile: u8[22] = [20, 0, 0xB0, 8, 7, 6, 5, 4, 3, 2, 1, 0x0D, 0x0C, 0x0B, 0x0A, 0xA4, 0x1F, 170, 0, 2, 6, 0];
+    let profile: u8[22] = [20, 0, 0xB0, 8, 7, 6, 5, 4, 3, 2, 1, 0x0D, 0x0C, 0x0B, 0x0A, 0xA4, 0x1F, 14, 1, 2, 6, 0];
     check(play::write_profile(out, 5, s, s.dose) == 27 && out[5..27] == profile && out[4] == 0xEE && out[27] == 0xEE, "PROFILE bytes");
     s.sick = true;
     play::write_profile(out, 0, s, 7990);

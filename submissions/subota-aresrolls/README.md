@@ -20,19 +20,22 @@ to leave before the dosimeter starts singing.
   10,000 by tier. The wallet is what you spend. The lifetime total (the core balance) only
   ever grows.
 - **Radiation dose** runs from 0 to 100%. It rises while you stand in the mutant's radius and
-  drains slowly once you leave. Your character glows brighter at 25%, 50% and 80%, and
-  everybody nearby can see it.
-- **Sickness.** Stay at 80% or more for ten seconds in a row and you fall sick. Nothing about
-  it is random. A sick student still walks and collects exactly as before, but the canteen
-  pays only half the stamps per sample for as long as the sickness lasts. There are two ways
-  out. Treatment (50 stamps) works at once, wherever you stand, and brings the dose back to
-  40%. Or keep away from the mutant: the sickness passes by itself when the dose has drained
-  below 25% and the glow is gone, which takes up to 75 seconds from a full dose. The dose
-  drains half as fast as it builds, so 15 seconds in and 30 out can go on all day, while
-  following the mutant from one sighting straight to the next makes you sick on the second.
+  drains a third as fast once you leave, so it builds up from one sighting to the next. Your
+  character glows brighter at 25%, 50% and 80%, and everybody nearby can see it.
+- **Sickness.** Stay at 80% or more for fifteen seconds in a row and you fall sick. Nothing
+  about it is random. A sick student still walks and collects exactly as before, but the
+  canteen pays only half the stamps per sample for as long as the sickness lasts. There are
+  two ways out. Treatment (50 stamps) works at once, wherever you stand, and brings the dose
+  back to 20%. Or keep away from the mutant: a sick body sheds the dose three times as fast,
+  and the sickness passes by itself when the dose has drained below 25% and the glow is gone.
+  From a full dose that takes just over a minute, so skipping one sighting, or arriving some
+  35 seconds late for it, is enough. Without gear, 15 seconds of every minute at the mutant
+  can go on all day. Following it from one sighting straight to the next makes you sick in
+  the third or fourth round, and after a treatment it takes three more.
 - **Canteen gear.** Three tiers, bought in order for 100, 500 and 2,500 stamps and kept for
-  the session. Each slows the dose (7, 5 and 3 points per tick instead of 10) and changes how
-  you look to others.
+  the session. Each slows the dose (5, 4 and 3 points per tick instead of 6), which puts off
+  the sickness of a student who never misses a sighting to about the fifth, the sixth and the
+  eleventh round, and changes how you look to others.
 - **Brigades.** Everyone joins the brigade that is smallest at that moment, so the eight stay
   the same size as people come and go. Each mutant sighting is a round: when the mutant moves,
   every player receives a board with the eight brigades' averages per member, the winning
@@ -208,19 +211,26 @@ these disconnects the client or answers with a `NOTICE`.
 
 - Dose is an integer 0..10000. Each tick, after movement, a player within 200 units of the
   mutant (distance <= 200, computed in `f32` from the positions in `TICK_END` and `HOTSPOT`)
-  gains 10 / 7 / 5 / 3 for gear tier 0 / 1 / 2 / 3; any other player loses 5. The result is
-  clamped to [0, 10000].
-- A healthy player whose dose after the update is >= 8000 on 200 consecutive ticks falls sick
-  on the 200th. The count continues while the dose drains, as long as it stays at or above
-  8000, and restarts from zero once it drops below.
+  gains 6 / 5 / 4 / 3 for gear tier 0 / 1 / 2 / 3; any other player loses 2, or 6 if they
+  were sick when the tick began. The result is clamped to [0, 10000].
+- A healthy player whose dose after the update is >= 8000 on 300 consecutive ticks falls sick
+  on the 300th. The count continues while the dose drains, as long as it stays at or above
+  8000, and restarts from zero once it drops below. A player who steps out within 75 ticks
+  of reaching 8000 without gear is back under it in time.
 - `PROFILE.dose` is the dose *before* the update of the tick the frame arrives in; a client
   applies that tick's update when the tick's `TICK_END` arrives and one update per tick from
-  then on. `sick_countdown` is the number of ticks left until sickness, 0 when not counting.
-- `CURE` costs 50 stamps, clears sickness and sets the dose to 4000.
+  then on. A `PROFILE` sent because the player fell sick or recovered carries the new state,
+  but that one tick still drains at the rate of the old one; after a `CURE` the tick drains
+  at the healthy rate. `sick_countdown` is the number of ticks left until sickness, 0 when
+  not counting.
+- `CURE` costs 50 stamps, clears sickness and sets the dose to 2000.
 - A sick player whose dose after the update is below 2500 (the dose at which the glow ends)
-  is no longer sick from that tick on, and gets a `PROFILE`. From 10000 that is the 1501st
+  is no longer sick from that tick on, and gets a `PROFILE`. From 10000 that is the 1251st
   tick outside the radius. Nothing is charged. The dose only drains outside the radius, so a
   sick player who stays inside stays sick, and the sick bit is never set with glow 0.
+- With 30 s inside and 30 s outside every round, gear tier 0 / 1 / 2 / 3 first falls sick in
+  round 4 / 5 / 6 / 12; with 32 s inside and 28 s outside, in round 3 / 4 / 6 / 10. With
+  22.5 s inside it is round 6 / 10 / 23 / never.
 - While sick, `gained` is `(reward + 1) / 2` in integers, whichever way the sickness ends.
   The core balance is unaffected.
 - Gear costs 100, 500 and 2,500 stamps for tiers 1, 2 and 3, bought in order.

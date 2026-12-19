@@ -28,15 +28,16 @@ let GEAR_MASK = 3;
 let GEAR_PRICES: u64[4] = [0, 100, 500, 2500];
 
 let DOSE_MAX = 10000;
-let DOSE_GAIN: u16[4] = [10, 7, 5, 3];
-let DOSE_DRAIN = 5;
+let DOSE_GAIN: u16[4] = [6, 5, 4, 3];
+let DOSE_DRAIN = 2;
+let DOSE_DRAIN_SICK = 6;
 let DOSE_GLOW_FAINT = 2500;
 let DOSE_GLOW_BRIGHT = 5000;
 let DOSE_SICK = 8000;
 let DOSE_RECOVER = DOSE_GLOW_FAINT;
-let SICK_TICKS = 200;
+let SICK_TICKS = 300;
 let CURE_PRICE = 50;
-let CURE_DOSE = 4000;
+let CURE_DOSE = 2000;
 let MUTANT_RADIUS = rules::HOTSPOT_RADIUS;
 
 let TIER_COUNT = rules::OUTCOME_COUNT;
@@ -131,7 +132,8 @@ inline fn expose(s: Sheet&, inside: bool) -> bool {
     if inside {
         s.dose = min(s.dose + DOSE_GAIN[s.gear & GEAR_MASK], DOSE_MAX);
     } else {
-        s.dose = if s.dose > DOSE_DRAIN { s.dose - DOSE_DRAIN } else { 0 };
+        let drain: u16 = if s.sick { DOSE_DRAIN_SICK } else { DOSE_DRAIN };
+        s.dose = if s.dose > drain { s.dose - drain } else { 0 };
     }
     if s.sick {
         guard s.dose < DOSE_RECOVER else { return false; }

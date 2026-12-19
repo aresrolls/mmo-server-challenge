@@ -33,7 +33,7 @@
     head: Math.PI / 2, moving: false, joined: false
   };
   const prof = { wallet: 0, book: 0, dose: 0, gear: 0, brigade: 0, sick: false, hot: 0, lifetime: 0 };
-  const net = { tick: 0, tickAt: 0, lastTick: -1, ext: false, anyFlags: false, frames: 0, drift: 0 };
+  const net = { tick: 0, tickAt: 0, lastTick: -1, ext: false, anyFlags: false, frames: 0, drift: 0, sickFall: false };
   const move = { seq: 0, dx: 0, dy: 0, sentAt: 0, acked: 0, lead: 0.06, cx: 0, cy: 0, hasLead: false };
   const input = { keys: new Set(), dest: null, held: false, sx: 0, sy: 0, stick: false, mx: -1, my: -1, useHeld: false };
   const hot = { known: false, x: 0, y: 0, r: R.radius, tick: 0, seed: 0, at: 0 };
@@ -176,6 +176,7 @@
     prof.gear = 0;
     prof.sick = false;
     prof.hot = 0;
+    net.sickFall = false;
     prof.lifetime = 0;
     use.seq = 0;
   }
@@ -315,6 +316,7 @@
         prof.hot = count > 0 ? Math.max(0, R.sickTicks - count) : 0;
         net.drift = 0;
         setSick(v.getUint8(o + 18) !== 0, paid);
+        if (paid || first) net.sickFall = prof.sick;
         if (!first && prof.gear > hadGear) {
           toast('Issued: ' + D.gear[prof.gear].name + '.', true);
           Sound.chime(2);
@@ -469,7 +471,8 @@
     const inside = hot.known && Math.hypot(x - hot.x, y - hot.y) <= hot.r;
     const rate = D.gear[myGear()].rate;
     doseGain = inside ? rate : 0;
-    prof.dose = clamp(prof.dose + (inside ? rate : -R.doseFall) * dt, 0, R.doseMax);
+    prof.dose = clamp(prof.dose + (inside ? rate : net.sickFall ? -R.doseFallSick : -R.doseFall) * dt, 0, R.doseMax);
+    net.sickFall = prof.sick;
     if (gameLayer()) {
       const g = (flags >> 5) & 3;
       const lo = [0, 2500, 5000, 8000][g];
@@ -785,7 +788,7 @@
 
   function refreshDose() {
     const pct = Math.floor(prof.dose / 100);
-    const rest = prof.sick && doseGain === 0 && net.ext ? Math.max(1, Math.ceil((prof.dose - R.doseRecover) / R.doseFall / 20)) : 0;
+    const rest = prof.sick && doseGain === 0 && net.ext ? Math.max(1, Math.ceil((prof.dose - R.doseRecover) / R.doseFallSick / 20)) : 0;
     const left = prof.sick ? -1 : prof.dose >= R.doseSick ? Math.ceil((R.sickTicks - prof.hot) / 20) : -2;
     const key = pct * 1000 + left + (prof.sick ? 500000 : 0) + rest * 1000000;
     if (key === lastHudDose) return;
@@ -887,7 +890,7 @@
     const b = document.createElement('b');
     b.textContent = prof.wallet + ' stamps';
     meta.appendChild(b);
-    meta.appendChild(document.createTextNode('. Gear is issued in order and worn at once. Unprotected dose near the mutant: 100% in 50 s.'));
+    meta.appendChild(document.createTextNode('. Gear is issued in order and worn at once. Unprotected dose near the mutant: 100% in ' + Math.round(R.doseMax / D.gear[0].rate / 20) + ' s.'));
     const grid = $('shopgrid');
     grid.textContent = '';
     for (let t = 1; t <= 3; t++) {
@@ -1664,7 +1667,7 @@
         el.clock.classList.toggle('soon', left <= 10);
       }
       let rate = 0.4 + prof.dose / R.doseMax * 2.5;
-      if (doseGain > 0) rate += doseGain * 3;
+      if (doseGain > 0) rate += doseGain / D.gear[0].rate * 30;
       else if (hot.known) {
         const d = Math.hypot(hot.x - me.x, hot.y - me.y);
         if (d < 800) rate += (1 - (d - hot.r) / 600) * 5;
