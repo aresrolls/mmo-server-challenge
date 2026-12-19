@@ -17,6 +17,7 @@ root struct State {
     staged: i64 = 0,
     events_dropped: i64 = 0,
     round_closed: bool = false,
+    announce_ready: u32 = 0,
     round: play::Tally = play::Tally { .. },
     totals: u64[play::BRIGADE_COUNT] = [0; play::BRIGADE_COUNT],
     outbox: u8[>..] = [],
@@ -169,6 +170,8 @@ fn broadcast(c: worker::Ctx, frame: const u8[:]) {
 }
 
 fn hear_find(c: worker::Ctx, id: u32, name: const u8[:], tier: u8, specimen: u8) {
+    guard c.world.tick >= c.game.announce_ready else { return; }
+    c.game.announce_ready = c.world.tick + play::ANNOUNCE_COOLDOWN_TICKS;
     var frame: u8[play::ANNOUNCE_FRAME_MAX] = [0; play::ANNOUNCE_FRAME_MAX];
     let end = play::write_announce(frame, 0, id, name, tier, specimen);
     broadcast(c, frame[..end]);

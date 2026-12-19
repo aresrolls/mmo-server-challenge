@@ -154,7 +154,7 @@ these disconnects the client or answers with a `NOTICE`.
 | `0xB0` | `PROFILE` | `u64 wallet, u32 book, u16 dose, u16 sick_countdown, u8 gear, u8 brigade, u8 sick` | on join, after a purchase, after a cure, on falling sick |
 | `0xB1` | `SAMPLE` | `u32 seq, u8 tier, u8 specimen, u32 gained, u64 wallet, u32 book` | right after the core `RESULT` of every accepted `USE`, in the same tick |
 | `0xB2` | `CHAT` | `u32 id, str text` | to players within 150 units of the speaker, the speaker included |
-| `0xB3` | `ANNOUNCE` | `u32 id, str name, u8 tier, u8 specimen` | to every player when anyone finds a tier-5 sample |
+| `0xB3` | `ANNOUNCE` | `u32 id, str name, u8 tier, u8 specimen` | to every player when anyone finds a tier-5 sample, at most once per 100 ticks (5 s); finds inside the cooldown are not announced |
 | `0xB4` | `ROUND` | `u32 period, 8 x u32 totals, u8 winner, u32 yours, u32 best_id, u32 best_score, str best_name` | to every player in the tick the mutant moves |
 | `0xB5` | `NOTICE` | `u8 code` | 1 not enough stamps, 2 gear not available, 3 not sick, 4 chatting too fast |
 
