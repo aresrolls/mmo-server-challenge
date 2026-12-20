@@ -8,6 +8,7 @@ let DEFAULT_PORT = 7000;
 let DEFAULT_SEED = 42;
 let DEFAULT_WORKERS = 8;
 let TERRAIN_FILE = "terrain.txt";
+let SIMD_NAMES = ["scalar", "avx2", "avx512"];
 
 fn text_setting(name: const u8[:], fallback: const u8[:]) -> u8[>..] {
     var value: u8[>..] = [];
@@ -44,7 +45,8 @@ fn describe(workers: i64) {
         let length = shim::env_line(shim::LIVE_ROOT, which, line);
         format(text, "subota env | ", line[..length], "\n");
     }
-    format(text, "subota env | workers ", workers, " pin ", if worker::settings.pin { 1 } else { 0 }, "\n");
+    format(text, "subota env | workers ", workers, " pin ", if worker::settings.pin { 1 } else { 0 },
+        " simd ", SIMD_NAMES[worker::settings.kernel], " of ", SIMD_NAMES[shim::simd_supported()], "\n");
     write_stderr(text);
 }
 
@@ -56,6 +58,7 @@ fn main() {
         seed: seed_setting("HOTSPOT_SEED", DEFAULT_SEED),
         pin: number_setting("SUBOTA_PIN", 0) != 0,
         report: number_setting("SUBOTA_REPORT", 1) != 0,
+        kernel: shim::simd_set(number_setting("SUBOTA_SIMD", shim::SIMD_AVX512)),
     };
     let terrain_path = text_setting("SUBOTA_TERRAIN", TERRAIN_FILE);
     let fault = rules::load_terrain(worker::terrain, terrain_path);

@@ -21,6 +21,9 @@
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 #ifndef UDP_SEGMENT
 #define UDP_SEGMENT 103
@@ -48,8 +51,14 @@ enum {
     DIAG_FILE_BYTES = 16384,
     DIAG_PATH_BYTES = 256,
     DIAG_WORD_BYTES = 96,
-    DIAG_QUEUES_MAX = 4096
+    DIAG_QUEUES_MAX = 4096,
+    SIMD_NONE = 0,
+    SIMD_AVX2 = 1,
+    SIMD_AVX512 = 2,
+    PICK_LANES = 8
 };
+
+#define PICK_NOW 0x80000000u
 
 static const int64_t TICK_NS = 50000000;
 static const int64_t BARRIER_TIMEOUT_NS = 2000000000;
@@ -76,6 +85,9 @@ typedef struct __attribute__((packed)) {
 } send_msg;
 
 typedef struct { const send_msg *data; int64_t len; } send_msg_slice;
+
+typedef struct { const float *data; int64_t len; } const_float_slice;
+typedef struct { uint32_t *data; int64_t len; } pick_slice;
 
 typedef struct { uint8_t *data; int64_t len; } row_slice;
 typedef struct { const uint8_t *data; int64_t len; } const_row_slice;
@@ -1132,4 +1144,189 @@ int64_t shim_env_line(const_byte_slice root, int64_t which, byte_slice line) {
         return out.used;
     }
     return 0;
+}
+
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize("fp-contract=off")
+#endif
+
+static int simd_level = SIMD_NONE;
+
+int64_t shim_simd_supported(void) {
+#if defined(__x86_64__)
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("bmi2") || !__builtin_cpu_supports("popcnt")) return SIMD_NONE;
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl")) return SIMD_AVX512;
+    return SIMD_AVX2;
+#else
+    return SIMD_NONE;
+#endif
+}
+
+int64_t shim_simd_set(int64_t wanted) {
+    int64_t supported = shim_simd_supported();
+    int64_t level = wanted < SIMD_NONE ? SIMD_NONE : wanted > supported ? supported : wanted;
+    simd_level = (int)level;
+    return level;
+}
+
+static int64_t inside_plain(const float *xs, const float *ys, int64_t from, int64_t count, float x, float y, float limit, uint32_t *out, int64_t filled) {
+    for (int64_t i = from; i < count; i++) {
+        float dx = xs[i] - x;
+        float dy = ys[i] - y;
+        out[filled] = (uint32_t)i;
+        filled += dx * dx + dy * dy <= limit;
+    }
+    return filled;
+}
+
+static int64_t changed_plain(const float *xs, const float *ys, const float *old_xs, const float *old_ys, int64_t from, int64_t count,
+                             float x, float y, float old_x, float old_y, float limit, uint32_t *out, int64_t filled) {
+    for (int64_t i = from; i < count; i++) {
+        float dx = xs[i] - x;
+        float dy = ys[i] - y;
+        float old_dx = old_xs[i] - old_x;
+        float old_dy = old_ys[i] - old_y;
+        uint32_t now = dx * dx + dy * dy <= limit;
+        uint32_t before = old_dx * old_dx + old_dy * old_dy <= limit;
+        out[filled] = (uint32_t)i | (now ? PICK_NOW : 0);
+        filled += now ^ before;
+    }
+    return filled;
+}
+
+#if defined(__x86_64__)
+#define TARGET_AVX2 __attribute__((target("avx2,bmi2,popcnt")))
+#define TARGET_AVX512 __attribute__((target("avx512f,avx512vl,avx2,bmi2,popcnt")))
+
+TARGET_AVX2 static inline __m256i packed_lanes(uint32_t mask) {
+    uint64_t spread = _pdep_u64(mask, 0x0101010101010101ull) * 0xFF;
+    uint64_t lanes = _pext_u64(0x0706050403020100ull, spread);
+    return _mm256_cvtepu8_epi32(_mm_cvtsi64_si128((long long)lanes));
+}
+
+TARGET_AVX2 static int64_t inside_avx2(const float *xs, const float *ys, int64_t count, float x, float y, float limit, uint32_t *out) {
+    __m256 centre_x = _mm256_set1_ps(x);
+    __m256 centre_y = _mm256_set1_ps(y);
+    __m256 reach = _mm256_set1_ps(limit);
+    __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    __m256i stride = _mm256_set1_epi32(PICK_LANES);
+    int64_t filled = 0;
+    int64_t i = 0;
+    for (; i + PICK_LANES <= count; i += PICK_LANES) {
+        __m256 dx = _mm256_sub_ps(_mm256_loadu_ps(xs + i), centre_x);
+        __m256 dy = _mm256_sub_ps(_mm256_loadu_ps(ys + i), centre_y);
+        __m256 squared = _mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy));
+        uint32_t mask = (uint32_t)_mm256_movemask_ps(_mm256_cmp_ps(squared, reach, _CMP_LE_OQ));
+        _mm256_storeu_si256((__m256i *)(out + filled), _mm256_permutevar8x32_epi32(lane, packed_lanes(mask)));
+        filled += _mm_popcnt_u32(mask);
+        lane = _mm256_add_epi32(lane, stride);
+    }
+    return inside_plain(xs, ys, i, count, x, y, limit, out, filled);
+}
+
+TARGET_AVX2 static int64_t changed_avx2(const float *xs, const float *ys, const float *old_xs, const float *old_ys, int64_t count,
+                                        float x, float y, float old_x, float old_y, float limit, uint32_t *out) {
+    __m256 centre_x = _mm256_set1_ps(x);
+    __m256 centre_y = _mm256_set1_ps(y);
+    __m256 old_centre_x = _mm256_set1_ps(old_x);
+    __m256 old_centre_y = _mm256_set1_ps(old_y);
+    __m256 reach = _mm256_set1_ps(limit);
+    __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    __m256i stride = _mm256_set1_epi32(PICK_LANES);
+    __m256i flag = _mm256_set1_epi32((int)PICK_NOW);
+    int64_t filled = 0;
+    int64_t i = 0;
+    for (; i + PICK_LANES <= count; i += PICK_LANES) {
+        __m256 dx = _mm256_sub_ps(_mm256_loadu_ps(xs + i), centre_x);
+        __m256 dy = _mm256_sub_ps(_mm256_loadu_ps(ys + i), centre_y);
+        __m256 old_dx = _mm256_sub_ps(_mm256_loadu_ps(old_xs + i), old_centre_x);
+        __m256 old_dy = _mm256_sub_ps(_mm256_loadu_ps(old_ys + i), old_centre_y);
+        __m256 now = _mm256_cmp_ps(_mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy)), reach, _CMP_LE_OQ);
+        __m256 before = _mm256_cmp_ps(_mm256_add_ps(_mm256_mul_ps(old_dx, old_dx), _mm256_mul_ps(old_dy, old_dy)), reach, _CMP_LE_OQ);
+        uint32_t mask = (uint32_t)_mm256_movemask_ps(_mm256_xor_ps(now, before));
+        if (mask != 0) {
+            __m256i marked = _mm256_or_si256(lane, _mm256_and_si256(_mm256_castps_si256(now), flag));
+            _mm256_storeu_si256((__m256i *)(out + filled), _mm256_permutevar8x32_epi32(marked, packed_lanes(mask)));
+            filled += _mm_popcnt_u32(mask);
+        }
+        lane = _mm256_add_epi32(lane, stride);
+    }
+    return changed_plain(xs, ys, old_xs, old_ys, i, count, x, y, old_x, old_y, limit, out, filled);
+}
+
+TARGET_AVX512 static int64_t inside_avx512(const float *xs, const float *ys, int64_t count, float x, float y, float limit, uint32_t *out) {
+    __m256 centre_x = _mm256_set1_ps(x);
+    __m256 centre_y = _mm256_set1_ps(y);
+    __m256 reach = _mm256_set1_ps(limit);
+    __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    __m256i stride = _mm256_set1_epi32(PICK_LANES);
+    int64_t filled = 0;
+    for (int64_t i = 0; i < count; i += PICK_LANES) {
+        int64_t left = count - i;
+        __mmask8 live = left >= PICK_LANES ? (__mmask8)0xFF : (__mmask8)((1u << left) - 1);
+        __m256 dx = _mm256_sub_ps(_mm256_maskz_loadu_ps(live, xs + i), centre_x);
+        __m256 dy = _mm256_sub_ps(_mm256_maskz_loadu_ps(live, ys + i), centre_y);
+        __m256 squared = _mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy));
+        __mmask8 mask = _mm256_mask_cmp_ps_mask(live, squared, reach, _CMP_LE_OQ);
+        _mm256_storeu_si256((__m256i *)(out + filled), _mm256_maskz_compress_epi32(mask, lane));
+        filled += _mm_popcnt_u32(mask);
+        lane = _mm256_add_epi32(lane, stride);
+    }
+    return filled;
+}
+
+TARGET_AVX512 static int64_t changed_avx512(const float *xs, const float *ys, const float *old_xs, const float *old_ys, int64_t count,
+                                            float x, float y, float old_x, float old_y, float limit, uint32_t *out) {
+    __m256 centre_x = _mm256_set1_ps(x);
+    __m256 centre_y = _mm256_set1_ps(y);
+    __m256 old_centre_x = _mm256_set1_ps(old_x);
+    __m256 old_centre_y = _mm256_set1_ps(old_y);
+    __m256 reach = _mm256_set1_ps(limit);
+    __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    __m256i stride = _mm256_set1_epi32(PICK_LANES);
+    __m256i flag = _mm256_set1_epi32((int)PICK_NOW);
+    int64_t filled = 0;
+    for (int64_t i = 0; i < count; i += PICK_LANES) {
+        int64_t left = count - i;
+        __mmask8 live = left >= PICK_LANES ? (__mmask8)0xFF : (__mmask8)((1u << left) - 1);
+        __m256 dx = _mm256_sub_ps(_mm256_maskz_loadu_ps(live, xs + i), centre_x);
+        __m256 dy = _mm256_sub_ps(_mm256_maskz_loadu_ps(live, ys + i), centre_y);
+        __m256 old_dx = _mm256_sub_ps(_mm256_maskz_loadu_ps(live, old_xs + i), old_centre_x);
+        __m256 old_dy = _mm256_sub_ps(_mm256_maskz_loadu_ps(live, old_ys + i), old_centre_y);
+        __mmask8 now = _mm256_mask_cmp_ps_mask(live, _mm256_add_ps(_mm256_mul_ps(dx, dx), _mm256_mul_ps(dy, dy)), reach, _CMP_LE_OQ);
+        __mmask8 before = _mm256_mask_cmp_ps_mask(live, _mm256_add_ps(_mm256_mul_ps(old_dx, old_dx), _mm256_mul_ps(old_dy, old_dy)), reach, _CMP_LE_OQ);
+        __mmask8 mask = (__mmask8)(now ^ before);
+        if (mask != 0) {
+            __m256i marked = _mm256_mask_or_epi32(lane, now, lane, flag);
+            _mm256_storeu_si256((__m256i *)(out + filled), _mm256_maskz_compress_epi32(mask, marked));
+            filled += _mm_popcnt_u32(mask);
+        }
+        lane = _mm256_add_epi32(lane, stride);
+    }
+    return filled;
+}
+#endif
+
+int64_t shim_inside(const_float_slice xs, const_float_slice ys, float x, float y, float limit, pick_slice out) {
+    int64_t count = xs.len;
+    if (count < 0 || ys.len != count || out.len < count + PICK_LANES) return -1;
+#if defined(__x86_64__)
+    if (simd_level == SIMD_AVX512) return inside_avx512(xs.data, ys.data, count, x, y, limit, out.data);
+    if (simd_level == SIMD_AVX2) return inside_avx2(xs.data, ys.data, count, x, y, limit, out.data);
+#endif
+    return inside_plain(xs.data, ys.data, 0, count, x, y, limit, out.data, 0);
+}
+
+int64_t shim_changed(const_float_slice xs, const_float_slice ys, const_float_slice old_xs, const_float_slice old_ys,
+                     float x, float y, float old_x, float old_y, float limit, pick_slice out) {
+    int64_t count = xs.len;
+    if (count < 0 || ys.len != count || old_xs.len != count || old_ys.len != count || out.len < count + PICK_LANES) return -1;
+#if defined(__x86_64__)
+    if (simd_level == SIMD_AVX512) return changed_avx512(xs.data, ys.data, old_xs.data, old_ys.data, count, x, y, old_x, old_y, limit, out.data);
+    if (simd_level == SIMD_AVX2) return changed_avx2(xs.data, ys.data, old_xs.data, old_ys.data, count, x, y, old_x, old_y, limit, out.data);
+#endif
+    return changed_plain(xs.data, ys.data, old_xs.data, old_ys.data, 0, count, x, y, old_x, old_y, limit, out.data, 0);
 }

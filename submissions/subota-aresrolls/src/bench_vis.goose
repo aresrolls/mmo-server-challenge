@@ -1,17 +1,22 @@
 import std;
 import math;
 import os;
+import shim;
 import vis;
 
 let WORLD = 10000.0;
 let STEP = 5.0;
 let SWARM_RADIUS = 300.0;
+let CROWD_RADIUS = 210.0;
+let ARRIVAL_SPREAD = 180.0;
 let WORKER_COUNT = 8;
 let WARMUP_TICKS = 12;
 let MEASURED_TICKS = 24;
 let JOIN_WAVES = 4;
 let ARENA_SIZE = 32 * 1024 * 1024;
 let TICKS_PER_SECOND = 20;
+
+enum Scene { Standing, Marching, Converging }
 
 struct Mover {
     id:      u32,
@@ -44,7 +49,7 @@ root struct Bench {
     arena_at:  i64           = 0,
 }
 
-fn populate(bench: Bench&, count: i64, seed: u64) {
+fn populate(bench: Bench&, count: i64, seed: u64, scene: Scene) {
     var r = rng { seed };
     bench.movers.clear();
     let hotspot_x = 500.0 + r.rand_f32() * 9000.0;
@@ -53,11 +58,21 @@ fn populate(bench: Bench&, count: i64, seed: u64) {
         let role = n % 10;
         var x = r.rand_f32() * WORLD;
         var y = r.rand_f32() * WORLD;
+        var goal_x = r.rand_f32() * WORLD;
+        var goal_y = r.rand_f32() * WORLD;
         if role >= 4 && role < 8 {
             let angle = r.rand_f32() * 6.2831855;
-            let reach = sqrt(r.rand_f32()) * SWARM_RADIUS;
+            let reach = sqrt(r.rand_f32()) * (if scene == Scene.Converging { CROWD_RADIUS } else { SWARM_RADIUS });
             x = clamp(hotspot_x + cos(angle) * reach, 0.0, WORLD);
             y = clamp(hotspot_y + sin(angle) * reach, 0.0, WORLD);
+            if scene == Scene.Converging {
+                goal_x = x;
+                goal_y = y;
+                let bearing = r.rand_f32() * 6.2831855;
+                let away = r.rand_f32() * ARRIVAL_SPREAD;
+                x = clamp(x + cos(bearing) * away, 0.0, WORLD);
+                y = clamp(y + sin(bearing) * away, 0.0, WORLD);
+            }
         }
         bench.movers.push(Mover {
             id:      (((n % 7 + 1) << 16) | n) as u32,
@@ -66,14 +81,27 @@ fn populate(bench: Bench&, count: i64, seed: u64) {
             wave:    r.rand_int(JOIN_WAVES),
             x:       x,
             y:       y,
-            goal_x:  r.rand_f32() * WORLD,
-            goal_y:  r.rand_f32() * WORLD,
+            goal_x:  goal_x,
+            goal_y:  goal_y,
         });
     }
     shuffle(bench.movers, r);
 }
 
-fn advance(bench: Bench&, tick: i64, marching: bool) {
+fn approach(mover: Mover&) {
+    let dx = mover.goal_x - mover.x;
+    let dy = mover.goal_y - mover.y;
+    let distance = sqrt(dx * dx + dy * dy);
+    if distance <= STEP {
+        mover.x = mover.goal_x;
+        mover.y = mover.goal_y;
+    } else {
+        mover.x += STEP * dx / distance;
+        mover.y += STEP * dy / distance;
+    }
+}
+
+fn advance(bench: Bench&, tick: i64, scene: Scene) {
     bench.board.clear();
     for &mover in bench.movers {
         guard mover.wave <= tick else { continue; }
@@ -89,13 +117,16 @@ fn advance(bench: Bench&, tick: i64, marching: bool) {
                 mover.y = clamp(mover.y + STEP * dy / distance, 0.0, WORLD);
             }
         }
-        if marching && mover.swarms {
+        if scene == Scene.Marching && mover.swarms {
             mover.x = clamp(mover.x + 3.0, 0.0, WORLD);
             mover.y = clamp(mover.y + 4.0, 0.0, WORLD);
         }
+        if scene == Scene.Converging && mover.swarms { approach(mover); }
         bench.board.push(vis::Row { mover.id, mover.x, mover.y, 1 });
     }
 }
+
+let KERNEL_NAMES = ["scalar", "avx2", "avx512"];
 
 fn serves(id: u32) -> bool { (id & vis::SLOT_MASK) % WORKER_COUNT == 0 }
 
@@ -149,8 +180,13 @@ fn fixed(value: f64, decimals: i64) -> u8[..32] {
 
 fn empty_lap() -> Lap { Lap { 0, 0, 0, 0, 0, 0, 0, 0, 0 } }
 
-fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, marching: bool) {
-    populate(bench, count, 0x5EED + count as u64);
+fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene, level: i64) {
+    populate(bench, count, 0x5EED + count as u64, scene);
+    let granted = shim::simd_set(level);
+    index.vector = granted > shim::SIMD_NONE;
+    index.epoch = -1;
+    index.previous_count = 0;
+    index.departed_count = 0;
     bench.scattered.clear();
     for mover in bench.movers { if serves(mover.id) { bench.scattered.push(mover.id); } }
     var build_ns = 0;
@@ -158,7 +194,7 @@ fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
     var copy_sorted = empty_lap();
     var copy_scattered = empty_lap();
     for tick in WARMUP_TICKS + MEASURED_TICKS {
-        advance(bench, tick, marching);
+        advance(bench, tick, scene);
         let begin = clock_ns();
         vis::rebuild(index, bench.board);
         let built = clock_ns();
@@ -169,7 +205,7 @@ fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
         sweep(bench, index, selection, false, true, copy_scattered);
     }
     let all_records = copy_sorted.records / MEASURED_TICKS * WORKER_COUNT;
-    print("players ", count, if marching { ", swarm marching" } else { ", swarm standing" }, ", cell ", vis::CELL_SIZE, ", drift ", fixed(index.drift, 2),
+    print("players ", count, ", swarm ", scene, ", kernel ", if index.vector { KERNEL_NAMES[granted] } else { "scalar" }, ", cell ", vis::CELL_SIZE, ", drift ", fixed(index.drift, 2),
           ", index build ", fixed(build_ns as f64 / MEASURED_TICKS / 1.0e6, 3), " ms/tick");
     report("select only, spatial order ", select_sorted, MEASURED_TICKS);
     report("select + copy, spatial order", copy_sorted, MEASURED_TICKS);
@@ -178,6 +214,12 @@ fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
           fixed(all_records as f64 * vis::RECORD_SIZE * TICKS_PER_SECOND / 1.0e6, 1), " MB/s of records, ",
           fixed(all_records as f64 * vis::RECORD_SIZE * TICKS_PER_SECOND / count / 1000.0, 1), " KB/s per player, checksum ",
           copy_sorted.checksum + copy_scattered.checksum);
+}
+
+fn compare(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene) {
+    measure(bench, index, selection, count, scene, shim::SIMD_NONE);
+    let best = shim::simd_supported();
+    for level in 1..best + 1 { measure(bench, index, selection, count, scene, level); }
 }
 
 fn main() {
@@ -191,12 +233,15 @@ fn main() {
     if arguments.len > 1 {
         for n in 1..arguments.len {
             let count, ok = parse_int(arguments[n]);
-            if ok && count > 0 && count <= vis::ROW_CAPACITY { measure(bench, index, selection, count, false); }
+            guard ok && count > 0 && count <= vis::ROW_CAPACITY else { continue; }
+            compare(bench, index, selection, count, Scene.Standing);
+            compare(bench, index, selection, count, Scene.Marching);
+            compare(bench, index, selection, count, Scene.Converging);
         }
     } else {
-        measure(bench, index, selection, 13000, false);
-        measure(bench, index, selection, 20000, false);
-        measure(bench, index, selection, 25000, false);
-        measure(bench, index, selection, 20000, true);
+        compare(bench, index, selection, 13000, Scene.Standing);
+        compare(bench, index, selection, 26000, Scene.Standing);
+        compare(bench, index, selection, 26000, Scene.Marching);
+        compare(bench, index, selection, 26000, Scene.Converging);
     }
 }

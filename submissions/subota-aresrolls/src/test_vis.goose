@@ -1,6 +1,7 @@
 import std;
 import math;
 import binary;
+import shim;
 import vis;
 
 let ACTOR_COUNT = 1024;
@@ -59,6 +60,16 @@ struct Tally {
     departures:  i64,
     reuses:      i64,
 }
+
+let LATTICE_SIDE = 36;
+let LATTICE_PITCH: f32 = 10.0;
+let LATTICE_ORIGIN: f32 = 1030.0;
+let LATTICE_GRAIN: f32 = 1.0 / 8192.0;
+let LATTICE_TICKS = 40;
+let CROWD_COUNT = 5000;
+let CROWD_RADIUS: f32 = 260.0;
+let CROWD_CENTRE: f32 = 4000.0;
+let CROWD_TICKS = 16;
 
 root struct Model {
     tick:          i64           = 0,
@@ -374,18 +385,98 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
     }
 }
 
-fn run(model: Model&, index: vis::Index&, selection: vis::Selection&, scenario: Scenario) {
+fn same_selection(a: vis::Selection&, b: vis::Selection&) -> bool {
+    guard a.survey == b.survey && a.record_total == b.record_total && a.run_count == b.run_count && a.loose_count == b.loose_count else { return false; }
+    guard a.enter_count == b.enter_count && a.leave_count == b.leave_count else { return false; }
+    guard a.run_starts[..a.run_count] == b.run_starts[..b.run_count] && a.run_counts[..a.run_count] == b.run_counts[..b.run_count] else { return false; }
+    guard vis::loose_bytes(a) == vis::loose_bytes(b) else { return false; }
+    return a.enter_ids[..a.enter_count] == b.enter_ids[..b.enter_count] && a.leave_ids[..a.leave_count] == b.leave_ids[..b.leave_count];
+}
+
+fn agree(plain: vis::Index&, vector: vis::Index&, kept: vis::Selection&, picked: vis::Selection&, board: const vis::Row[:]) -> i64 {
+    vis::rebuild(plain, board);
+    vis::rebuild(vector, board);
+    let levels = shim::simd_supported() + 1;
+    for position in plain.row_count {
+        vis::select(plain, position, kept);
+        for level in levels {
+            shim::simd_set(level);
+            vis::select(vector, position, picked);
+            assert(same_selection(kept, picked));
+        }
+    }
+    return plain.row_count * levels;
+}
+
+fn lattice_board(board: vis::Row[>..]&, r: rng&, tick: i64) {
+    board.clear();
+    for n in LATTICE_SIDE * LATTICE_SIDE {
+        let column = n % LATTICE_SIDE;
+        let line = n / LATTICE_SIDE;
+        guard (n * 7 + tick / 9) % 23 != 0 else { continue; }
+        let hop = if (n + tick / 3) % 5 == 0 { LATTICE_PITCH } else { 0.0 };
+        let nudge = if n % 11 == 0 { (r.rand_int(5) - 2) * LATTICE_GRAIN } else { 0.0 };
+        board.push(vis::Row { ((n % 5 + 1) << 16 | n) as u32, LATTICE_ORIGIN + column * LATTICE_PITCH + hop + nudge, LATTICE_ORIGIN + line * LATTICE_PITCH + tick % 2 * LATTICE_PITCH, 1 });
+    }
+    shuffle(board, r);
+}
+
+fn crowd_board(board: vis::Row[>..]&, r: rng&, tick: i64) {
+    board.clear();
+    for n in CROWD_COUNT {
+        var walker = rng { 0xABCD + n as u64 };
+        let angle = walker.rand_f32() * 6.2831855;
+        let reach = sqrt(walker.rand_f32()) * CROWD_RADIUS;
+        let pace = walker.rand_f32() * STEP;
+        let swing = walker.rand_f32() * 6.2831855;
+        guard walker.rand_int(40) != tick % 40 else { continue; }
+        let x = CROWD_CENTRE + cos(angle) * reach + cos(swing) * pace * (tick % 30);
+        let y = CROWD_CENTRE + sin(angle) * reach + sin(swing) * pace * (tick % 30);
+        board.push(vis::Row { ((n % 3 + 1) << 16 | n) as u32, x, y, 1 });
+    }
+    shuffle(board, r);
+}
+
+fn run_agreement(plain: vis::Index&, vector: vis::Index&, kept: vis::Selection&, picked: vis::Selection&) {
+    var board: vis::Row[>..] = [];
+    var r = rng { 0x1A77 };
+    var compared = 0;
+    for tick in LATTICE_TICKS {
+        lattice_board(board, r, tick);
+        compared += agree(plain, vector, kept, picked, board);
+    }
+    print("lattice on the thresholds: ok, ", compared, " selections agree between the scalar and vector paths");
+    compared = 0;
+    for tick in CROWD_TICKS {
+        crowd_board(board, r, tick);
+        compared += agree(plain, vector, kept, picked, board);
+    }
+    print("moving crowd: ok, ", compared, " selections agree between the scalar and vector paths");
+}
+
+fn run(model: Model&, index: vis::Index&, selection: vis::Selection&, vector: vis::Index&, picked: vis::Selection&, scenario: Scenario) {
     reset(model);
     var r = rng { scenario.seed };
     var tally = Tally { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    var agreed = 0;
     for tick in scenario.ticks {
         model.tick = tick;
         advance(model, r, scenario, tally);
         publish(model, r);
         vis::rebuild(index, model.board);
+        vis::rebuild(vector, model.board);
         assert(index.row_count == model.board.len);
         track_pairs(model);
-        for position in index.row_count { check_viewer(model, index, selection, position, tally); }
+        for position in index.row_count {
+            check_viewer(model, index, selection, position, tally);
+            vis::select(index, position, selection);
+            for level in shim::simd_supported() + 1 {
+                shim::simd_set(level);
+                vis::select(vector, position, picked);
+                assert(same_selection(selection, picked));
+                agreed += 1;
+            }
+        }
     }
     assert(tally.beyond == 0);
     assert(tally.near_misses == 0 && tally.far_misses == 0);
@@ -394,19 +485,34 @@ fn run(model: Model&, index: vis::Index&, selection: vis::Selection&, scenario: 
     print(scenario.name, ": ok, ", tally.selections, " selections, ", tally.surveys, " surveys, ", tally.records, " records, ",
           tally.enters, " INFO, ", tally.leaves, " LEAVE, ", tally.joins, " joins, ", tally.departures, " departures, ",
           tally.reuses, " immediate id reuses, bot near ", tally.near_checks - tally.near_misses, "/", tally.near_checks,
-          ", bot far ", tally.far_checks - tally.far_misses, "/", tally.far_checks, ", beyond 155.5: ", tally.beyond);
+          ", bot far ", tally.far_checks - tally.far_misses, "/", tally.far_checks, ", beyond 155.5: ", tally.beyond,
+          ", vector path agrees in ", agreed, " selections");
 }
 
 fn main() {
     var model = Model { .. };
     var index = vis::Index { .. };
     var selection = vis::Selection { .. };
+    var plain_index = vis::Index { .. };
+    var plain_selection = vis::Selection { .. };
+    var vector_index = vis::Index { .. };
+    var vector_selection = vis::Selection { .. };
+    var twin_index = vis::Index { .. };
     prepare(model);
     vis::prepare(index);
     vis::prepare(selection);
-    run(model, index, selection, Scenario { "dense swarm with migration", 11, 420, 900, 1400.0, 130, 900.0, 0.002, 0, 100000 });
-    run(model, index, selection, Scenario { "heavy churn and mass joins", 23, 300, 700, 900.0, 90, 400.0, 0.03, 37, 100000 });
-    run(model, index, selection, Scenario { "whole world with long jumps", 37, 300, 1000, 10000.0, 60, 3000.0, 0.005, 0, 100000 });
-    run(model, index, selection, Scenario { "packed crowd in a corner", 41, 200, 1000, 320.0, 50, 9000.0, 0.01, 53, 100000 });
-    run(model, index, selection, Scenario { "crowd that stops moving", 59, 160, 1000, 500.0, 1000, 0.0, 0.004, 0, 40 });
+    vis::prepare(plain_index);
+    vis::prepare(plain_selection);
+    vis::prepare(vector_index);
+    vis::prepare(vector_selection);
+    vis::prepare(twin_index);
+    vector_index.vector = true;
+    twin_index.vector = true;
+    run_agreement(plain_index, vector_index, plain_selection, vector_selection);
+    run(model, index, selection, twin_index, vector_selection, Scenario { "dense swarm with migration", 11, 420, 900, 1400.0, 130, 900.0, 0.002, 0, 100000 });
+    run(model, index, selection, twin_index, vector_selection, Scenario { "heavy churn and mass joins", 23, 300, 700, 900.0, 90, 400.0, 0.03, 37, 100000 });
+    run(model, index, selection, twin_index, vector_selection, Scenario { "whole world with long jumps", 37, 300, 1000, 10000.0, 60, 3000.0, 0.005, 0, 100000 });
+    run(model, index, selection, twin_index, vector_selection, Scenario { "packed crowd in a corner", 41, 200, 1000, 320.0, 50, 9000.0, 0.01, 53, 100000 });
+    run(model, index, selection, twin_index, vector_selection, Scenario { "crowd that stops moving", 59, 160, 1000, 500.0, 1000, 0.0, 0.004, 0, 40 });
+    shim::simd_set(shim::SIMD_NONE);
 }

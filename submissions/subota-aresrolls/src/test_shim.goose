@@ -1,5 +1,6 @@
 import std;
 import os;
+import math;
 import shim;
 
 let LOOPBACK: u32 = 0x7F000001;
@@ -441,6 +442,202 @@ fn test_diagnostics() {
     print("diagnostics ok");
 }
 
+let KERNEL_ROWS = 176;
+let KERNEL_SPAN = 72;
+let KERNEL_OFFSETS = 9;
+let KERNEL_STYLES = 6;
+let KERNEL_ROUNDS = 6;
+let ROUNDING_ROUNDS = 400;
+let KERNEL_VIEW_X: f32 = 1100.0;
+let KERNEL_VIEW_Y: f32 = 1300.0;
+let KERNEL_ABSENT: f32 = 1.0e15;
+let KERNEL_GRAIN: f32 = 1.0 / 8192.0;
+let KERNEL_LIMITS: f32[2] = [22500.0, 2500.0];
+let KERNEL_EDGES: f32[20] = [150.0, 0.0, 0.0, -150.0, 90.0, 120.0, -120.0, 90.0, -90.0, -120.0, 120.0, -90.0, 50.0, 0.0, 0.0, -50.0, 30.0, 40.0, -40.0, 30.0];
+let KERNEL_MOVES: f32[8] = [0.0, 0.0, 3.0, -4.0, -20.0, 0.0, 0.0, 1.0 / 8192.0];
+let STYLE_SPREAD = 0;
+let STYLE_INSIDE = 1;
+let STYLE_OUTSIDE = 2;
+let STYLE_RING = 3;
+let STYLE_EDGE = 4;
+let STYLE_ABSENT = 5;
+
+root struct Field {
+    xs:     f32[>..] = [],
+    ys:     f32[>..] = [],
+    old_xs: f32[>..] = [],
+    old_ys: f32[>..] = [],
+    picks:  u32[>..] = [],
+    wanted: u32[>..] = [],
+}
+
+struct KernelTally { cases: i64, inside: i64, outside: i64, changed: i64 }
+
+fn prepare(field: Field&) {
+    field.xs.resize(KERNEL_ROWS, 0.0);
+    field.ys.resize(KERNEL_ROWS, 0.0);
+    field.old_xs.resize(KERNEL_ROWS, 0.0);
+    field.old_ys.resize(KERNEL_ROWS, 0.0);
+    field.picks.resize(KERNEL_ROWS + shim::PICK_SLACK, 0);
+    field.wanted.resize(KERNEL_ROWS, 0);
+}
+
+fn jitter(r: rng&) -> f32 { (r.rand_int(5) - 2) * KERNEL_GRAIN }
+
+fn scatter(field: Field&, r: rng&, style: i64) {
+    for i in KERNEL_ROWS {
+        var dx: f32 = (r.rand_f32() - 0.5) * 400.0;
+        var dy: f32 = (r.rand_f32() - 0.5) * 400.0;
+        if style == STYLE_INSIDE {
+            dx = (r.rand_f32() - 0.5) * 40.0;
+            dy = (r.rand_f32() - 0.5) * 40.0;
+        } else if style == STYLE_OUTSIDE {
+            dx = 400.0 + r.rand_f32() * 100.0;
+            dy = 400.0 + r.rand_f32() * 100.0;
+        } else if style == STYLE_RING {
+            let angle = r.rand_flt() * 6.283185307179586;
+            let reach = (if r.rand_int(2) == 0 { 150.0 } else { 50.0 }) + (r.rand_flt() - 0.5) * 0.002;
+            dx = (cos(angle) * reach) as f32;
+            dy = (sin(angle) * reach) as f32;
+        } else if style == STYLE_EDGE {
+            let edge = r.rand_int(KERNEL_EDGES.len / 2);
+            dx = KERNEL_EDGES[2 * edge] + jitter(r);
+            dy = KERNEL_EDGES[2 * edge + 1] + jitter(r);
+        }
+        let move = r.rand_int(KERNEL_MOVES.len / 2);
+        field.xs[i] = KERNEL_VIEW_X + dx;
+        field.ys[i] = KERNEL_VIEW_Y + dy;
+        field.old_xs[i] = field.xs[i] + KERNEL_MOVES[2 * move];
+        field.old_ys[i] = field.ys[i] + KERNEL_MOVES[2 * move + 1];
+        if style == STYLE_ABSENT && r.rand_int(3) == 0 {
+            field.old_xs[i] = KERNEL_ABSENT;
+            field.old_ys[i] = KERNEL_ABSENT;
+        }
+    }
+}
+
+fn wanted_inside(field: Field&, from: i64, upto: i64, x: f32, y: f32, limit: f32) -> i64 {
+    var count = 0;
+    for i in from..upto {
+        let dx = field.xs[i] - x;
+        let dy = field.ys[i] - y;
+        if dx * dx + dy * dy <= limit {
+            field.wanted[count] = (i - from) as u32;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn wanted_changed(field: Field&, from: i64, upto: i64, x: f32, y: f32, old_x: f32, old_y: f32, limit: f32) -> i64 {
+    var count = 0;
+    for i in from..upto {
+        let dx = field.xs[i] - x;
+        let dy = field.ys[i] - y;
+        let old_dx = field.old_xs[i] - old_x;
+        let old_dy = field.old_ys[i] - old_y;
+        let now = dx * dx + dy * dy <= limit;
+        let before = old_dx * old_dx + old_dy * old_dy <= limit;
+        if now != before {
+            field.wanted[count] = (i - from) as u32 | (if now { shim::PICK_NOW as u32 } else { 0 });
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn check_kernels(field: Field&, from: i64, upto: i64, old_x: f32, old_y: f32, tally: KernelTally&) {
+    for limit in KERNEL_LIMITS {
+        let inside = wanted_inside(field, from, upto, KERNEL_VIEW_X, KERNEL_VIEW_Y, limit);
+        let picked = shim::inside(field.xs[from..upto], field.ys[from..upto], KERNEL_VIEW_X, KERNEL_VIEW_Y, limit, field.picks);
+        assert(picked == inside);
+        assert(field.picks[..picked] == field.wanted[..inside]);
+        let changed = wanted_changed(field, from, upto, KERNEL_VIEW_X, KERNEL_VIEW_Y, old_x, old_y, limit);
+        let noted = shim::changed(field.xs[from..upto], field.ys[from..upto], field.old_xs[from..upto], field.old_ys[from..upto],
+            KERNEL_VIEW_X, KERNEL_VIEW_Y, old_x, old_y, limit, field.picks);
+        assert(noted == changed);
+        assert(field.picks[..noted] == field.wanted[..changed]);
+        tally.cases += 2;
+        tally.inside += inside;
+        tally.outside += upto - from - inside;
+        tally.changed += changed;
+    }
+}
+
+fn test_kernels_at(field: Field&, level: i64) {
+    assert(shim::simd_set(level) == level);
+    var r = rng { 0xC0FFEE + level as u64 };
+    var tally = KernelTally { 0, 0, 0, 0 };
+    for style in KERNEL_STYLES {
+        var edge = KernelTally { 0, 0, 0, 0 };
+        for round in KERNEL_ROUNDS {
+            scatter(field, r, style);
+            let old_x = KERNEL_VIEW_X - KERNEL_MOVES[2 * (round % 2)];
+            let old_y = KERNEL_VIEW_Y - KERNEL_MOVES[2 * (round % 2) + 1];
+            for offset in KERNEL_OFFSETS {
+                for length in KERNEL_SPAN + 1 { check_kernels(field, offset, offset + length, old_x, old_y, edge); }
+            }
+            check_kernels(field, 0, KERNEL_ROWS, old_x, old_y, edge);
+        }
+        if style == STYLE_INSIDE { assert(edge.outside == 0 && edge.inside > 0); }
+        if style == STYLE_OUTSIDE { assert(edge.inside == 0 && edge.outside > 0); }
+        if style != STYLE_INSIDE && style != STYLE_OUTSIDE { assert(edge.inside > 0 && edge.outside > 0 && edge.changed > 0); }
+        tally.cases += edge.cases;
+        tally.inside += edge.inside;
+        tally.outside += edge.outside;
+        tally.changed += edge.changed;
+    }
+    print("kernels ok at level ", level, ": ", tally.cases, " comparisons, ", tally.inside, " inside, ", tally.outside, " outside, ", tally.changed, " changed");
+}
+
+fn fused_inside(field: Field&, at: i64, x: f32, y: f32, limit: f32) -> bool {
+    let dx: f64 = field.xs[at] - x;
+    let dy: f32 = field.ys[at] - y;
+    let tail: f64 = dy * dy;
+    return (dx * dx + tail) as f32 <= limit;
+}
+
+fn test_rounding_at(field: Field&, level: i64) {
+    assert(shim::simd_set(level) == level);
+    var r = rng { 0xF00D + level as u64 };
+    var tally = KernelTally { 0, 0, 0, 0 };
+    var fragile = 0;
+    for round in ROUNDING_ROUNDS {
+        for i in KERNEL_ROWS {
+            let angle = r.rand_flt() * 6.283185307179586;
+            let reach = (if i % 2 == 0 { 150.0 } else { 50.0 }) + (r.rand_flt() - 0.5) * 0.0002;
+            field.xs[i] = KERNEL_VIEW_X + (cos(angle) * reach) as f32;
+            field.ys[i] = KERNEL_VIEW_Y + (sin(angle) * reach) as f32;
+            field.old_xs[i] = field.xs[i] + jitter(r);
+            field.old_ys[i] = field.ys[i] + jitter(r);
+            for limit in KERNEL_LIMITS {
+                let dx = field.xs[i] - KERNEL_VIEW_X;
+                let dy = field.ys[i] - KERNEL_VIEW_Y;
+                if (dx * dx + dy * dy <= limit) != fused_inside(field, i, KERNEL_VIEW_X, KERNEL_VIEW_Y, limit) { fragile += 1; }
+            }
+        }
+        check_kernels(field, 0, KERNEL_ROWS, KERNEL_VIEW_X, KERNEL_VIEW_Y, tally);
+        check_kernels(field, round % KERNEL_OFFSETS, KERNEL_ROWS - round % 7, KERNEL_VIEW_X, KERNEL_VIEW_Y, tally);
+    }
+    assert(fragile > 0 && tally.inside > 0 && tally.outside > 0 && tally.changed > 0);
+    print("kernel rounding ok at level ", level, ": ", tally.cases, " comparisons, ", fragile, " points a fused multiply-add would misplace, ", tally.changed, " changed");
+}
+
+fn test_kernels() {
+    var field = Field { .. };
+    prepare(field);
+    let supported = shim::simd_supported();
+    assert(supported >= shim::SIMD_NONE && supported <= shim::SIMD_AVX512);
+    assert(shim::simd_set(-1) == shim::SIMD_NONE);
+    assert(shim::simd_set(99) == supported);
+    assert(shim::inside(field.xs[..16], field.ys[..15], 0.0, 0.0, 1.0, field.picks) < 0);
+    assert(shim::inside(field.xs[..16], field.ys[..16], 0.0, 0.0, 1.0, field.picks[..16]) < 0);
+    assert(shim::changed(field.xs[..16], field.ys[..16], field.old_xs[..16], field.old_ys[..16], 0.0, 0.0, 0.0, 0.0, 1.0, field.picks[..23]) < 0);
+    for level in supported + 1 { test_kernels_at(field, level); }
+    for level in supported + 1 { test_rounding_at(field, level); }
+    shim::simd_set(shim::SIMD_NONE);
+}
+
 fn main() {
     let arguments = args();
     if arguments.len > 1 && arguments[1] == "probe" {
@@ -458,5 +655,6 @@ fn main() {
     test_board_capacity();
     test_cadence();
     test_diagnostics();
+    test_kernels();
     print("all shim tests passed");
 }

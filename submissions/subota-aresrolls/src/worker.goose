@@ -48,6 +48,7 @@ struct Settings {
     seed: u64,
     pin: bool,
     report: bool,
+    kernel: i64,
 }
 
 struct Ready { worker: i64 }
@@ -554,6 +555,7 @@ thread_fn run(index: i64) {
     prepare(world, index);
     transport::init(net, random_seed(), random_seed());
     vis::prepare(index_of_everyone);
+    index_of_everyone.vector = settings.kernel > shim::SIMD_NONE;
     vis::prepare(selection);
     game::prepare(game_state, index);
     if settings.pin { shim::worker_pin(index % max(hardware_threads(), 1)); }

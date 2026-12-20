@@ -77,7 +77,8 @@ connection in the same way. The server has no notion of what kind of client is c
 
 - Server: Goose, pinned to one compiler commit by `install.sh`, built by `build.sh` into
   `src/subota`. `src/shim.c` (C, Linux) is linked in for `recvmmsg`/`sendmmsg`, UDP GSO, the
-  tick clock, the cross-thread board, bus and name directory, and counters.
+  tick clock, the cross-thread board, bus and name directory, counters, and two distance
+  kernels written with AVX2 and AVX-512 intrinsics.
 - Client: plain HTML and JavaScript in `web/`, no build step.
 - Map: `terrain.txt`. It has no walls and no blocked cells; every cell can be walked, and
   players spawn at uniformly random coordinates over the whole map. The mutant appears only
@@ -163,6 +164,26 @@ within 50 units. Every fourth tick, staggered per viewer, it gets a *survey*: ev
 within 150 units. `INFO` and `LEAVE` frames are sent as players enter and leave a viewer's
 sight. Because a row already has the wire layout of a `STATE` record,
 selected runs are copied into the datagram as bytes.
+
+**Distance kernels.** Cells that lie wholly inside a viewer's circle are taken as runs
+without looking at their rows. The rows of the cells the circle's edge crosses are tested
+one by one, and a survey also compares each of them with where it was four ticks ago to
+find who entered and who left. Both loops exist twice. The scalar forms are Goose
+(`keep_inside`, `count_changed` and `note_changes` in `vis.goose`). The vector forms are
+`shim_inside` and `shim_changed` in `shim.c`: they test eight rows per step and return the
+indices of the rows that are inside, or that changed sides, in row order; Goose then copies
+those rows and writes the `INFO` and `LEAVE` lists as before. They are in C because Goose's
+`simd fn`, which builds a function once per instruction set, does so only under clang, and
+`install.sh` builds with the distribution's gcc, where a `simd fn` is an ordinary function.
+The vector code performs the same single-precision subtractions, multiplications, addition
+and comparison as the scalar code, with fused multiply-add turned off, so both give the
+same records, in the same order, and the same `INFO` and `LEAVE` sets. `test_shim` and
+`test_vis` compare them, including on points that lie exactly on the 50 and 150 unit
+circles and on points where a fused multiply-add would decide differently. At startup the
+shim asks the CPU what it has: with AVX-512F and VL it uses mask compares and compress on
+256-bit registers, with AVX2 and BMI2 it uses AVX2, and otherwise the server runs the Goose
+loops. `SUBOTA_SIMD` lowers that choice, and the `subota env` line reports it. Stretches
+shorter than 8 rows always take the scalar loop.
 
 **Datagram trains.** A player's tick is written as a *train*: consecutive `DATA` datagrams
 of one fixed size (1,395 bytes: the 21-byte header, a `STATE` header and 105 records), with
@@ -294,6 +315,8 @@ sudo ./install.sh     # Goose compiler at the pinned commit, C toolchain
 `setup.sh` (optional, root) raises three network sysctls. The unit tests are ordinary Goose
 programs: `goose build src/test_game.goose && ./src/test_game`, and likewise for
 `test_rules`, `test_wire`, `test_transport`, `test_vis` and `test_shim`.
+`src/bench_vis.goose` times the visibility index alone on a synthetic population, with each
+kernel the CPU has: `goose build src/bench_vis.goose && ./src/bench_vis 26000`.
 
 ### Configuration
 
@@ -305,6 +328,7 @@ programs: `goose build src/test_game.goose && ./src/test_game`, and likewise for
 | `SUBOTA_PIN` | 0 | non-zero pins worker *i* to CPU *i* |
 | `SUBOTA_REPORT` | 1 | 0 silences the per-phase report on stderr |
 | `SUBOTA_TERRAIN` | `terrain.txt` | terrain map to load; a missing file means the open map |
+| `SUBOTA_SIMD` | the best the CPU has | distance kernels: 0 scalar Goose loops, 1 AVX2, 2 AVX-512; never above what the CPU has |
 | `SUBOTA_CC`, `SUBOTA_CFLAGS` | `cc`, `-O3` | C compiler and flags used by `build.sh` |
 | `GOOSE_PREFIX`, `GOOSE_BUILD_JOBS`, `GOOSE_SKIP_APT` | `/usr/local`, `nproc`, 0 | `install.sh` only |
 
@@ -351,6 +375,37 @@ Standing traffic is unchanged. Traffic still rises during each migration and pea
 crowd arrives, at 42,000 to 53,000 KB/s instead of up to 92,000. In all four runs at least
 99% of the chasing bots were within 1.5 radii of the mutant before each jump after the
 first (80% to 91% before the first).
+
+**Distance kernels.** `src/bench_vis 26000` on the same VM (its CPU has AVX-512), one
+thread, while other work was running on the machine. It builds the index for 26,000
+synthetic players, 40% of them a crowd, and serves the 3,250 of them one of eight workers
+would own. *Standing* is the crowd spread over a disc of radius 300, which gives the record
+count the server reports at 26,000 players between migrations (7.5 million per tick over all
+workers). *Converging* packs the crowd into radius 210 while a third to all of it is still
+walking in, which gives the record count of the busiest five seconds of a migration (13.6
+million). Times are milliseconds per tick for one worker, median of nine runs with the
+fastest and slowest in brackets; "select" is choosing the records and the `INFO` and `LEAVE`
+lists, "select and copy" adds copying the records out.
+
+| Crowd | Kernel | select | select and copy | records | `INFO` + `LEAVE` |
+|---|---|---|---|---|---|
+| standing | scalar | 2.11 (1.92 to 2.37) | 4.13 (3.70 to 4.34) | 939,319 | 1,770 |
+| standing | AVX2 | 1.68 (1.65 to 2.17) | 3.61 (3.44 to 4.67) | 939,319 | 1,770 |
+| standing | AVX-512 | 1.64 (1.58 to 2.10) | 3.51 (3.41 to 4.32) | 939,319 | 1,770 |
+| converging | scalar | 5.23 (5.13 to 5.42) | 8.36 (8.24 to 8.98) | 1,703,150 | 106,350 |
+| converging | AVX2 | 2.81 (2.78 to 3.07) | 6.02 (5.91 to 6.95) | 1,703,150 | 106,350 |
+| converging | AVX-512 | 2.74 (2.70 to 2.98) | 6.02 (5.72 to 6.77) | 1,703,150 | 106,350 |
+
+Before the kernels were added, the scalar selection of the converging crowd split into about
+3.0 ms for finding who entered and left among the rows near the edge (the scalar code counts
+the changes in a stretch and, if there are any, walks the stretch a second time), 1.5 ms for
+testing and copying the rows of the edge cells, and 0.5 ms for the geometry, the runs and
+everything else; for the standing crowd the same three parts were 0.5, 1.0 and 0.5 ms. These
+were measured by building the benchmark with one part or the other turned off. The vector
+kernels halve the selection of a converging crowd and take a fifth off a standing one; the
+copy that follows is limited by memory and is unchanged. In a live run on this VM (2,000
+players on one worker, where a crowd is a tenth as dense) the build phase did not change
+measurably: 3.2 ms per tick with either build, run side by side.
 
 The conformance check (`tide-bot --mode check --count 200 --secs 120 --terrain terrain.txt`)
 passes with 4 workers.

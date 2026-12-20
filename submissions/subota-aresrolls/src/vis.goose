@@ -2,6 +2,7 @@ namespace vis;
 import std;
 import math;
 import row;
+import shim;
 
 let WORLD_SIZE = 10000;
 let CELL_SIZE = 32;
@@ -30,6 +31,8 @@ let ABSENT_THRESHOLD = 1.0e14;
 
 let LOOSE_CAPACITY = ROW_CAPACITY;
 let DEPARTED_CAPACITY = SURVEY_PERIOD * ROW_CAPACITY;
+let PICK_CAPACITY = ROW_CAPACITY + shim::PICK_SLACK;
+let VECTOR_ROWS_MIN = 8;
 
 type Row = board::Row;
 
@@ -40,6 +43,7 @@ root struct Index {
     departed_count:    i64      = 0,
     previous_count:    i64      = 0,
     drift:             f32      = 0.0,
+    vector:            bool     = false,
     rows:              Row[>..] = [],
     xs:                f32[>..] = [],
     ys:                f32[>..] = [],
@@ -70,6 +74,7 @@ root struct Selection {
     loose:        Row[>..] = [],
     enter_ids:    u32[>..] = [],
     leave_ids:    u32[>..] = [],
+    picks:        u32[>..] = [],
 }
 
 struct Viewer {
@@ -107,6 +112,7 @@ fn prepare(selection: Selection&) {
     selection.loose.resize(LOOSE_CAPACITY, Row { 0, 0.0, 0.0, 0 });
     selection.enter_ids.resize(ROW_CAPACITY, 0);
     selection.leave_ids.resize(DEPARTED_CAPACITY + ROW_CAPACITY, 0);
+    selection.picks.resize(PICK_CAPACITY, 0);
 }
 
 inline fn cell_of(coordinate: f32) -> i64 {
@@ -288,8 +294,21 @@ fn note_changes(index: Index&, selection: Selection&, first: i64, last: i64, vie
     }
 }
 
+fn note_picked(index: Index&, selection: Selection&, first: i64, last: i64, viewer: Viewer) {
+    let count = shim::changed(index.xs[first..last], index.ys[first..last], index.old_xs[first..last], index.old_ys[first..last],
+        viewer.x, viewer.y, viewer.old_x, viewer.old_y, SURVEY_RADIUS_SQUARED, selection.picks);
+    assert(count >= 0 && count <= last - first);
+    for pick in selection.picks[..count] {
+        note_change(index, selection, first + (pick & shim::PICK_INDEX), pick >= shim::PICK_NOW, viewer);
+    }
+}
+
 inline fn watch(index: Index&, selection: Selection&, first: i64, last: i64, viewer: Viewer) {
     guard first < last else { return; }
+    if index.vector && last - first >= VECTOR_ROWS_MIN {
+        note_picked(index, selection, first, last, viewer);
+        return;
+    }
     let changed = count_changed(index.xs[first..last], index.ys[first..last], index.old_xs[first..last], index.old_ys[first..last], viewer);
     if changed > 0 { note_changes(index, selection, first, last, viewer); }
 }
@@ -306,10 +325,21 @@ checkfree inline fn keep_inside(xs: const f32[:], ys: const f32[:], rows: const 
     return filled;
 }
 
+inline fn keep_picked(xs: const f32[:], ys: const f32[:], rows: const Row[:], loose: Row[:], picks: u32[:], x: f32, y: f32, limit: f32) -> i64 {
+    let filled = shim::inside(xs, ys, x, y, limit, picks);
+    assert(filled >= 0 && filled <= rows.len && filled <= loose.len && filled <= picks.len);
+    for i in filled { loose[i] = rows[picks[i]]; }
+    return filled;
+}
+
 inline fn gather(index: Index&, selection: Selection&, first: i64, last: i64, viewer: Viewer, limit: f32) {
     guard first < last else { return; }
     let room = selection.loose[selection.loose_count..selection.loose_count + (last - first)];
-    let filled = keep_inside(index.xs[first..last], index.ys[first..last], index.rows[first..last], room, viewer.x, viewer.y, limit);
+    let filled = if index.vector && last - first >= VECTOR_ROWS_MIN {
+        keep_picked(index.xs[first..last], index.ys[first..last], index.rows[first..last], room, selection.picks, viewer.x, viewer.y, limit)
+    } else {
+        keep_inside(index.xs[first..last], index.ys[first..last], index.rows[first..last], room, viewer.x, viewer.y, limit)
+    };
     selection.loose_count += filled;
     selection.record_total += filled;
 }

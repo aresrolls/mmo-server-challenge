@@ -14,6 +14,12 @@ let SYS_LINE_BYTES = 2048;
 let ENV_LINE_BYTES = 400;
 let ENV_LINES = 2;
 let LIVE_ROOT = "";
+let SIMD_NONE = 0;
+let SIMD_AVX2 = 1;
+let SIMD_AVX512 = 2;
+let PICK_SLACK = 8;
+let PICK_NOW = 0x80000000;
+let PICK_INDEX = 0x7FFFFFFF;
 
 struct RecvMeta { addr: u32, port: u16, len: u16 }
 
@@ -74,6 +80,12 @@ extern fn cpu_now() -> i64 = "shim_cpu_now";
 extern fn thread_usage(out: Usage&) = "shim_thread_usage";
 extern fn sys_line(root: const u8[:], line: u8[:]) -> i64 = "shim_sys_line";
 extern fn env_line(root: const u8[:], which: i64, line: u8[:]) -> i64 = "shim_env_line";
+
+extern fn simd_supported() -> i64 = "shim_simd_supported";
+extern fn simd_set(level: i64) -> i64 = "shim_simd_set";
+extern fn inside(xs: const f32[:], ys: const f32[:], x: f32, y: f32, limit: f32, picks: u32[:]) -> i64 = "shim_inside";
+extern fn changed(xs: const f32[:], ys: const f32[:], old_xs: const f32[:], old_ys: const f32[:],
+                  x: f32, y: f32, old_x: f32, old_y: f32, limit: f32, picks: u32[:]) -> i64 = "shim_changed";
 
 fn ipv4(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32 << 24) | (b as u32 << 16) | (c as u32 << 8) | d
