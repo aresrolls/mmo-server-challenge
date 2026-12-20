@@ -58,6 +58,10 @@
   let lastClock = '';
   let lastSweep = 0;
 
+  function num(v) {
+    return Number(v).toLocaleString('en-US');
+  }
+
   function clamp(v, a, b) {
     return v < a ? a : v > b ? b : v;
   }
@@ -375,7 +379,7 @@
     prof.sick = sick;
     if (sick) {
       toast('You have fallen sick. Stamps are halved.', false);
-      radio('Medic: radiation sickness in the ranks. Treatment is ' + R.cureCost + ' stamps, or keep away from the mutant until the dose is under ' + recoverPct + '%.', false);
+      radio('Medic: radiation sickness in the ranks. Treatment is ' + num(R.cureCost) + ' stamps, or keep away from the mutant until the dose is under ' + recoverPct + '%.', false);
       Sound.siren();
     } else if (treated) {
       toast('Treated. Dose down to ' + Math.round(R.cureDose / 100) + '%.', true);
@@ -572,7 +576,7 @@
     c.el.children[0].firstChild.textContent = t.name;
     c.el.children[0].lastChild.textContent = c.fresh ? 'new entry' : '';
     c.el.children[1].textContent = c.name || t.name + ' sample';
-    c.el.children[2].textContent = '+' + c.gained + (c.gained === 1 ? ' stamp' : ' stamps') + (prof.sick ? ' (sick: halved)' : '');
+    c.el.children[2].textContent = '+' + num(c.gained) + (c.gained === 1 ? ' stamp' : ' stamps') + (prof.sick ? ' (sick: halved)' : '');
   }
 
   function flushCards() {
@@ -774,7 +778,7 @@
   }
 
   function refreshPurse(bump) {
-    const w = String(prof.wallet);
+    const w = num(prof.wallet);
     if (el.wallet.textContent !== w) {
       el.wallet.textContent = w;
       if (bump) {
@@ -783,7 +787,7 @@
         el.wallet.classList.add('bump');
       }
     }
-    el.lifetime.textContent = 'lifetime total ' + prof.lifetime;
+    el.lifetime.textContent = 'lifetime total ' + num(prof.lifetime);
   }
 
   function refreshDose() {
@@ -846,7 +850,7 @@
       const l = document.createElement('span');
       l.textContent = t.name + ' ' + have + '/' + row.length;
       const r = document.createElement('span');
-      r.textContent = t.reward + (t.reward === 1 ? ' stamp' : ' stamps');
+      r.textContent = num(t.reward) + (t.reward === 1 ? ' stamp' : ' stamps');
       head.appendChild(l);
       head.appendChild(r);
       block.appendChild(head);
@@ -888,7 +892,7 @@
     const meta = $('shopmeta');
     meta.appendChild(document.createTextNode('In your pocket: '));
     const b = document.createElement('b');
-    b.textContent = prof.wallet + ' stamps';
+    b.textContent = num(prof.wallet) + (prof.wallet === 1 ? ' stamp' : ' stamps');
     meta.appendChild(b);
     meta.appendChild(document.createTextNode('. Gear is issued in order and worn at once. Unprotected dose near the mutant: 100% in ' + Math.round(R.doseMax / D.gear[0].rate / 20) + ' s.'));
     const grid = $('shopgrid');
@@ -904,7 +908,7 @@
       p.textContent = item.effect;
       const pr = document.createElement('div');
       pr.className = 'price';
-      pr.textContent = item.price + ' stamps';
+      pr.textContent = num(item.price) + ' stamps';
       const btn = document.createElement('button');
       btn.type = 'button';
       if (g >= t) {
@@ -914,7 +918,7 @@
         btn.textContent = 'Needs ' + D.gear[t - 1].short.toLowerCase();
         btn.disabled = true;
       } else {
-        btn.textContent = prof.wallet >= item.price ? 'Requisition' : 'Short ' + (item.price - prof.wallet);
+        btn.textContent = prof.wallet >= item.price ? 'Requisition' : 'Short ' + num(item.price - prof.wallet);
         if (prof.wallet < item.price) btn.className = 'short';
         btn.disabled = false;
         btn.addEventListener('click', () => {
@@ -934,10 +938,10 @@
     const cure = $('shopcure');
     cure.textContent = '';
     const s = document.createElement('span');
-    s.textContent = prof.sick ? 'Medical post: you are sick and earning half. Treatment brings the dose down to ' + Math.round(R.cureDose / 100) + '% at once. Otherwise it passes once the dose drains under ' + recoverPct + '%, away from the mutant.' : 'Medical post: treatment for radiation sickness, ' + R.cureCost + ' stamps. You are fit for duty.';
+    s.textContent = prof.sick ? 'Medical post: you are sick and earning half. Treatment brings the dose down to ' + Math.round(R.cureDose / 100) + '% at once. Otherwise it passes once the dose drains under ' + recoverPct + '%, away from the mutant.' : 'Medical post: treatment for radiation sickness, ' + num(R.cureCost) + ' stamps. You are fit for duty.';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = 'Treatment (' + R.cureCost + ')';
+    btn.textContent = 'Treatment (' + num(R.cureCost) + ')';
     btn.disabled = !prof.sick;
     btn.addEventListener('click', cure_);
     cure.appendChild(s);

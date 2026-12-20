@@ -42,8 +42,8 @@ fn test_constants() {
     check(play::DOSE_DRAIN == 2 && play::DOSE_DRAIN_SICK == 6 && play::DOSE_DRAIN_SICK >= play::DOSE_GAIN[0], "dose drains 2 per tick, 6 while sick, and the sick drain is no slower than the fastest gain");
     check(play::DOSE_MAX == 10000 && play::DOSE_SICK == 8000 && play::SICK_TICKS == 300, "dose limits");
     check(play::DOSE_RECOVER == 2500 && play::DOSE_RECOVER == play::DOSE_GLOW_FAINT && play::CURE_DOSE < play::DOSE_RECOVER, "sickness passes where the glow ends, and a cure leaves the dose below that");
-    check(play::GEAR_PRICES[1] == 100 && play::GEAR_PRICES[2] == 500 && play::GEAR_PRICES[3] == 2500, "gear prices");
-    check(play::CURE_PRICE == 50 && play::CURE_DOSE == 2000, "cure price and dose");
+    check(play::GEAR_PRICES[1] == 1500 && play::GEAR_PRICES[2] == 6000 && play::GEAR_PRICES[3] == 20000, "gear prices");
+    check(play::CURE_PRICE == 250 && play::CURE_DOSE == 2000, "cure price and dose");
     check(play::CHAT_BYTES_MAX == 80 && play::CHAT_COOLDOWN_TICKS == 40 && play::CHAT_RANGE == 150.0, "chat limits");
     check(play::MUTANT_RADIUS == 200.0, "mutant radius is the hotspot radius");
     var first = 0;
@@ -197,7 +197,7 @@ fn test_recovery() {
 
     var buyer = play::enroll(0);
     stand(buyer, true, 1633);
-    buyer.wallet = 50;
+    buyer.wallet = 250;
     check(play::cure(buyer) == play::NOTICE_NONE && !buyer.sick && buyer.dose == 2000 && buyer.wallet == 0, "treatment still works at once");
     check(play::flags(buyer) == 0, "a treated player shows neither sickness nor glow");
     check(!play::expose(buyer, false) && !buyer.sick && buyer.dose == 1998, "a treated player is not reported as recovering and drains at the healthy rate");
@@ -256,7 +256,7 @@ fn test_recovery() {
     }
 
     var treated = play::enroll(0);
-    treated.wallet = 200;
+    treated.wallet = 1000;
     var cured_in: i64[..8] = [];
     for visit in 12 {
         for tick in 1200 {
@@ -364,18 +364,23 @@ fn test_brigades() {
 fn test_purchases() {
     var s = play::enroll(0);
     check(play::buy_gear(s, 1) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 0, "tier 1 with an empty wallet");
-    s.wallet = 99;
-    check(play::buy_gear(s, 1) == play::NOTICE_NOT_ENOUGH_STAMPS && s.wallet == 99, "tier 1 with 99 stamps");
-    s.wallet = 100;
+    s.wallet = 1499;
+    check(play::buy_gear(s, 1) == play::NOTICE_NOT_ENOUGH_STAMPS && s.wallet == 1499, "tier 1 with 1499 stamps");
+    s.wallet = 1500;
     check(play::buy_gear(s, 2) == play::NOTICE_GEAR_NOT_AVAILABLE, "tier 2 before tier 1");
     check(play::buy_gear(s, 0) == play::NOTICE_GEAR_NOT_AVAILABLE, "tier 0 is not for sale");
     check(play::buy_gear(s, 4) == play::NOTICE_GEAR_NOT_AVAILABLE && play::buy_gear(s, 255) == play::NOTICE_GEAR_NOT_AVAILABLE, "unknown tiers");
-    check(play::buy_gear(s, 1) == play::NOTICE_NONE && s.gear == 1 && s.wallet == 0, "tier 1 costs 100");
-    s.wallet = 4000;
-    check(play::buy_gear(s, 1) == play::NOTICE_GEAR_NOT_AVAILABLE && s.wallet == 4000, "tier 1 twice");
+    check(play::buy_gear(s, 1) == play::NOTICE_NONE && s.gear == 1 && s.wallet == 0, "tier 1 costs 1500");
+    s.wallet = 5999;
+    check(play::buy_gear(s, 1) == play::NOTICE_GEAR_NOT_AVAILABLE && s.wallet == 5999, "tier 1 twice");
     check(play::buy_gear(s, 3) == play::NOTICE_GEAR_NOT_AVAILABLE, "tier 3 before tier 2");
-    check(play::buy_gear(s, 2) == play::NOTICE_NONE && s.gear == 2 && s.wallet == 3500, "tier 2 costs 500");
-    check(play::buy_gear(s, 3) == play::NOTICE_NONE && s.gear == 3 && s.wallet == 1000, "tier 3 costs 2500");
+    check(play::buy_gear(s, 2) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 1 && s.wallet == 5999, "tier 2 with 5999 stamps");
+    s.wallet = 27000;
+    check(play::buy_gear(s, 2) == play::NOTICE_NONE && s.gear == 2 && s.wallet == 21000, "tier 2 costs 6000");
+    s.wallet = 19999;
+    check(play::buy_gear(s, 3) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 2 && s.wallet == 19999, "tier 3 with 19999 stamps");
+    s.wallet = 21000;
+    check(play::buy_gear(s, 3) == play::NOTICE_NONE && s.gear == 3 && s.wallet == 1000, "tier 3 costs 20000");
     check(play::buy_gear(s, 3) == play::NOTICE_GEAR_NOT_AVAILABLE && play::buy_gear(s, 4) == play::NOTICE_GEAR_NOT_AVAILABLE, "nothing past tier 3");
 
     var p = play::enroll(0);
@@ -383,10 +388,10 @@ fn test_purchases() {
     check(play::cure(p) == play::NOTICE_NOT_SICK && p.wallet == 500, "cure while healthy");
     p.sick = true;
     p.dose = 9000;
-    p.wallet = 49;
-    check(play::cure(p) == play::NOTICE_NOT_ENOUGH_STAMPS && p.sick && p.dose == 9000, "cure with 49 stamps");
-    p.wallet = 50;
-    check(play::cure(p) == play::NOTICE_NONE && !p.sick && p.dose == 2000 && p.wallet == 0 && p.hot_ticks == 0, "cure costs 50 and sets the dose to 2000");
+    p.wallet = 249;
+    check(play::cure(p) == play::NOTICE_NOT_ENOUGH_STAMPS && p.sick && p.dose == 9000 && p.wallet == 249, "cure with 249 stamps");
+    p.wallet = 250;
+    check(play::cure(p) == play::NOTICE_NONE && !p.sick && p.dose == 2000 && p.wallet == 0 && p.hot_ticks == 0, "cure costs 250 and sets the dose to 2000");
     check(play::cure(p) == play::NOTICE_NOT_SICK, "cure twice");
 }
 

@@ -50,9 +50,9 @@
 
   const gear = [
     { name: 'Field jacket', short: 'Jacket', price: 0, rate: 6, effect: 'Standard issue. Full dose.' },
-    { name: 'Petal respirator', short: 'Respirator', price: 100, rate: 5, effect: 'Dose rises a sixth slower near the mutant.' },
-    { name: 'Lead apron', short: 'Lead apron', price: 500, rate: 4, effect: 'Dose rises a third slower near the mutant.' },
-    { name: 'Dosimetry suit', short: 'Dosimetry suit', price: 2500, rate: 3, effect: 'Dose rises half as fast near the mutant.' }
+    { name: 'Petal respirator', short: 'Respirator', price: 1500, rate: 5, effect: 'Dose rises a sixth slower near the mutant.' },
+    { name: 'Lead apron', short: 'Lead apron', price: 6000, rate: 4, effect: 'Dose rises a third slower near the mutant.' },
+    { name: 'Dosimetry suit', short: 'Dosimetry suit', price: 20000, rate: 3, effect: 'Dose rises half as fast near the mutant.' }
   ];
 
   const notices = {
@@ -85,7 +85,7 @@
     doseSick: 8000,
     doseRecover: 2500,
     sickTicks: 300,
-    cureCost: 50,
+    cureCost: 250,
     cureDose: 2000,
     period: 1200,
     useMs: 1000,

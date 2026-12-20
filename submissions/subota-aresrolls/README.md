@@ -18,24 +18,30 @@ to leave before the dosimeter starts singing.
   them, 28 in all. Your **specimen book** records which ones you have found.
 - **Food stamps.** Each sample pays stamps into your **wallet**: 1, 5, 25, 100, 1,000 or
   10,000 by tier. The wallet is what you spend. The lifetime total (the core balance) only
-  ever grows.
+  ever grows. Collecting once a second for a whole round brings in about 670 stamps in a
+  typical round and about 1,550 on average: one round in ten stays under 340, and the two
+  rarest tiers, which turn up in fewer than half the rounds, pay two thirds of everything.
 - **Radiation dose** runs from 0 to 100%. It rises while you stand in the mutant's radius and
   drains a third as fast once you leave, so it builds up from one sighting to the next. Your
   character glows brighter at 25%, 50% and 80%, and everybody nearby can see it.
 - **Sickness.** Stay at 80% or more for fifteen seconds in a row and you fall sick. Nothing
   about it is random. A sick student still walks and collects exactly as before, but the
   canteen pays only half the stamps per sample for as long as the sickness lasts. There are
-  two ways out. Treatment (50 stamps) works at once, wherever you stand, and brings the dose
-  back to 20%. Or keep away from the mutant: a sick body sheds the dose three times as fast,
-  and the sickness passes by itself when the dose has drained below 25% and the glow is gone.
-  From a full dose that takes just over a minute, so skipping one sighting, or arriving some
-  35 seconds late for it, is enough. Without gear, 15 seconds of every minute at the mutant
-  can go on all day. Following it from one sighting straight to the next makes you sick in
-  the third or fourth round, and after a treatment it takes three more.
-- **Canteen gear.** Three tiers, bought in order for 100, 500 and 2,500 stamps and kept for
-  the session. Each slows the dose (5, 4 and 3 points per tick instead of 6), which puts off
-  the sickness of a student who never misses a sighting to about the fifth, the sixth and the
-  eleventh round, and changes how you look to others.
+  two ways out. Treatment (250 stamps, a third of a typical round and about what a minute of
+  half pay loses) works at once, wherever you stand, and brings the dose back to 20%. Or keep
+  away from the mutant: a sick body sheds the dose three times as fast, and the sickness
+  passes by itself when the dose has drained below 25% and the glow is gone. From a full dose
+  that takes just over a minute, so skipping one sighting, or arriving some 35 seconds late
+  for it, is enough. Without gear, 15 seconds of every minute at the mutant can go on all
+  day. Following it from one sighting straight to the next makes you sick in the third or
+  fourth round, and after a treatment it takes three more.
+- **Canteen gear.** Three tiers, bought in order for 1,500, 6,000 and 20,000 stamps and kept
+  for the session. A student who collects all round typically affords the first in round 2,
+  the second around round 7 and the third around round 20; one who collects half as often
+  needs about twice as long. A 10,000-stamp find skips most of a tier but never the ladder.
+  Each slows the dose (5, 4 and 3 points per tick instead of 6), which puts off the sickness
+  of a student who never misses a sighting to about the fifth, the sixth and the eleventh
+  round, and changes how you look to others.
 - **Brigades.** Everyone joins the brigade that is smallest at that moment, so the eight stay
   the same size as people come and go. Each mutant sighting is a round: when the mutant moves,
   every player receives a board with the eight brigades' averages per member, the winning
@@ -223,7 +229,7 @@ these disconnects the client or answers with a `NOTICE`.
   but that one tick still drains at the rate of the old one; after a `CURE` the tick drains
   at the healthy rate. `sick_countdown` is the number of ticks left until sickness, 0 when
   not counting.
-- `CURE` costs 50 stamps, clears sickness and sets the dose to 2000.
+- `CURE` costs 250 stamps, clears sickness and sets the dose to 2000.
 - A sick player whose dose after the update is below 2500 (the dose at which the glow ends)
   is no longer sick from that tick on, and gets a `PROFILE`. From 10000 that is the 1251st
   tick outside the radius. Nothing is charged. The dose only drains outside the radius, so a
@@ -233,7 +239,7 @@ these disconnects the client or answers with a `NOTICE`.
   22.5 s inside it is round 6 / 10 / 23 / never.
 - While sick, `gained` is `(reward + 1) / 2` in integers, whichever way the sickness ends.
   The core balance is unaffected.
-- Gear costs 100, 500 and 2,500 stamps for tiers 1, 2 and 3, bought in order.
+- Gear costs 1,500, 6,000 and 20,000 stamps for tiers 1, 2 and 3, bought in order.
 - Specimens per tier 0..5: 8, 6, 5, 4, 3, 2. Book bit = sum of the sizes of the lower tiers
   + specimen (tier bases 0, 8, 14, 19, 23, 26). The specimen is drawn uniformly from a
   generator of its own, after the core outcome roll and never touching the core's generator.
