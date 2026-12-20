@@ -17,7 +17,7 @@
     hud: $('hud'), join: $('join'), lost: $('lost'), tint: $('tint'),
     idstripe: $('idstripe'), idname: $('idname'), idtitle: $('idtitle'), idbrigade: $('idbrigade'), idgear: $('idgear'),
     clock: $('roundclock'), mutantline: $('mutantline'), radioline: $('radioline'),
-    wallet: $('wallet'), lifetime: $('lifetime'), dosefill: $('dosefill'), dosetext: $('dosetext'), dosewarn: $('dosewarn'),
+    wallet: $('wallet'), lifetime: $('lifetime'), yield: $('yield'), dosefill: $('dosefill'), dosetext: $('dosetext'), dosewarn: $('dosewarn'),
     sickbox: $('sickbox'), cards: $('cards'), chatlog: $('chatlog'), chatin: $('chatin'), toast: $('toast'),
     usebtn: $('usebtn'), usering: $('usering'), stick: $('stick'), knob: $('knob'),
     book: $('book'), canteen: $('canteen'), board: $('board'),
@@ -55,6 +55,7 @@
   let boardTimer = 0;
   let toastTimer = 0;
   let lastHudDose = -1;
+  let lastHudYield = -2;
   let lastClock = '';
   let lastSweep = 0;
 
@@ -427,6 +428,7 @@
     hot.tick = tick;
     hot.seed = World.hash(Math.round(x), Math.round(y), 7);
     hot.at = performance.now();
+    refreshYield();
     if (!moved) return;
     if (input.dest && input.dest.mutant) goMutant();
     const sector = World.sectorName(x, y);
@@ -491,6 +493,7 @@
     if (prof.dose >= R.doseSick) prof.hot = Math.min(R.sickTicks, prof.hot + dt);
     else prof.hot = 0;
     refreshDose();
+    refreshYield();
 
     if (lastSeq === move.seq) {
       if (move.acked !== move.seq) {
@@ -534,7 +537,8 @@
 
   function onSample(seq, tier, spec, gained, wallet, book) {
     markExt();
-    tier = Math.min(5, tier);
+    const lost = (tier & 128) !== 0;
+    tier = Math.min(5, tier & 127);
     const bit = 1 << D.bookIndex(tier, spec);
     const fresh = (prof.book & bit) === 0 && (book & bit) !== 0;
     const before = D.titleFor(D.popcount(prof.book));
@@ -543,13 +547,14 @@
     const after = D.titleFor(D.popcount(prof.book));
     let c = pendingCards.get(seq);
     if (!c) {
-      c = { seq, tier, name: null, gained, fresh, el: null };
+      c = { seq, tier, name: null, gained, fresh, lost, el: null };
       pendingCards.set(seq, c);
     }
     c.tier = tier;
     c.name = D.specimenName(tier, spec);
     c.gained = gained;
     c.fresh = fresh;
+    c.lost = lost;
     if (c.el) fillCard(c);
     for (let i = floaters.length - 1; i >= 0 && i >= floaters.length - 3; i--) {
       if (floaters[i].seq === undefined && floaters[i].text === '+' + (D.tiers[tier] || D.tiers[0]).reward) {
@@ -572,11 +577,11 @@
   function fillCard(c) {
     const t = D.tiers[c.tier] || D.tiers[0];
     c.el.style.borderLeftColor = t.color;
-    c.el.className = 'card' + (c.tier >= 3 ? ' big' : '') + (c.fresh ? ' new' : '');
+    c.el.className = 'card' + (c.tier >= 3 ? ' big' : '') + (c.fresh ? ' new' : '') + (c.lost ? ' lost' : '');
     c.el.children[0].firstChild.textContent = t.name;
-    c.el.children[0].lastChild.textContent = c.fresh ? 'new entry' : '';
+    c.el.children[0].lastChild.textContent = c.lost ? 'degraded' : c.fresh ? 'new entry' : '';
     c.el.children[1].textContent = c.name || t.name + ' sample';
-    c.el.children[2].textContent = '+' + num(c.gained) + (c.gained === 1 ? ' stamp' : ' stamps') + (prof.sick ? ' (sick: halved)' : '');
+    c.el.children[2].textContent = '+' + num(c.gained) + (c.gained === 1 ? ' stamp' : ' stamps') + (c.lost ? ', paid as ' + D.tiers[R.degradedTier].name : '') + (prof.sick ? ' (sick: halved)' : '');
   }
 
   function flushCards() {
@@ -757,6 +762,7 @@
   function refreshAll() {
     refreshId();
     refreshPurse(false);
+    refreshYield();
     refreshDose();
     refreshSick();
     if (!el.book.hidden) renderBook();
@@ -788,6 +794,24 @@
       }
     }
     el.lifetime.textContent = 'lifetime total ' + num(prof.lifetime);
+  }
+
+  function refreshYield() {
+    let key = -1;
+    if (net.ext && hot.known) {
+      const d = Math.hypot(me.sx - hot.x, me.sy - hot.y);
+      key = D.payoutAt(d) * 1000 + D.keepAt(d);
+    }
+    if (key === lastHudYield) return;
+    lastHudYield = key;
+    if (key < 0) {
+      el.yield.textContent = '';
+      return;
+    }
+    const pay = Math.floor(key / 1000);
+    const keep = key % 1000;
+    el.yield.textContent = 'Pay ' + pay + '% \u00b7 top finds ' + keep + '%';
+    el.yield.className = pay === 100 ? 'full' : pay <= 40 ? 'stale' : '';
   }
 
   function refreshDose() {
@@ -822,7 +846,7 @@
     const b = document.createElement('b');
     b.textContent = count + ' of ' + D.total;
     meta.appendChild(b);
-    meta.appendChild(document.createTextNode(' specimens. Title: ' + cur.name + (next ? '. ' + (next.at - count) + ' more for ' + next.name + '.' : '. The book is complete.')));
+    meta.appendChild(document.createTextNode(' specimens. Title: ' + cur.name + (next ? '. ' + (next.at - count) + ' more for ' + next.name + '.' : '. The book is complete.') + ' ' + D.tiers[R.topTier].name + ' and better are entered only when they arrive undegraded: collect them close to the mutant.'));
     const ladder = $('ladder');
     ladder.textContent = '';
     for (const t of D.titles) {
@@ -1899,6 +1923,7 @@
         phase, id: me.id, name: me.name, x: me.x, y: me.y, sx: me.sx, sy: me.sy, flags: me.flags,
         tick: net.tick, frames: net.frames, ext: net.ext, players: players.size, visible: vis.length,
         hot: hot.known ? { x: hot.x, y: hot.y, r: hot.r } : null,
+        payout: hot.known ? D.payoutAt(Math.hypot(me.sx - hot.x, me.sy - hot.y)) : null, keep: hot.known ? D.keepAt(Math.hypot(me.sx - hot.x, me.sy - hot.y)) : null,
         wallet: prof.wallet, lifetime: prof.lifetime, book: prof.book, dose: prof.dose, gear: prof.gear,
         brigade: myBrigade(), sick: prof.sick, lead: move.lead, moveSeq: move.seq, useSeq: use.seq
       };

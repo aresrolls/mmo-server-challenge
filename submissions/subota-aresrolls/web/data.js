@@ -50,9 +50,9 @@
 
   const gear = [
     { name: 'Field jacket', short: 'Jacket', price: 0, rate: 6, effect: 'Standard issue. Full dose.' },
-    { name: 'Petal respirator', short: 'Respirator', price: 1500, rate: 5, effect: 'Dose rises a sixth slower near the mutant.' },
-    { name: 'Lead apron', short: 'Lead apron', price: 6000, rate: 4, effect: 'Dose rises a third slower near the mutant.' },
-    { name: 'Dosimetry suit', short: 'Dosimetry suit', price: 20000, rate: 3, effect: 'Dose rises half as fast near the mutant.' }
+    { name: 'Petal respirator', short: 'Respirator', price: 1000, rate: 5, effect: 'Dose rises a sixth slower near the mutant.' },
+    { name: 'Lead apron', short: 'Lead apron', price: 4000, rate: 4, effect: 'Dose rises a third slower near the mutant.' },
+    { name: 'Dosimetry suit', short: 'Dosimetry suit', price: 15000, rate: 3, effect: 'Dose rises half as fast near the mutant.' }
   ];
 
   const notices = {
@@ -85,14 +85,32 @@
     doseSick: 8000,
     doseRecover: 2500,
     sickTicks: 300,
-    cureCost: 250,
+    cureCost: 150,
     cureDose: 2000,
     period: 1200,
     useMs: 1000,
     chatMs: 2000,
     chatSlack: 150,
-    chatBytes: 80
+    chatBytes: 80,
+    freshRange: 200,
+    staleRange: 1400,
+    payoutStep: 20,
+    keepStep: 15,
+    topTier: 3,
+    degradedTier: 2
   };
+
+  function rangeSpan(d) {
+    return Math.min(Math.max(Math.floor(d), rules.freshRange), rules.staleRange) - rules.freshRange;
+  }
+
+  function payoutAt(d) {
+    return 100 - Math.floor(rangeSpan(d) / rules.payoutStep);
+  }
+
+  function keepAt(d) {
+    return 100 - Math.floor(rangeSpan(d) / rules.keepStep);
+  }
 
   function popcount(v) {
     let n = 0;
@@ -126,5 +144,5 @@
   }
 
   window.Subota = window.Subota || {};
-  window.Subota.data = { brigades, tiers, specimens, tierBase, total, titles, gear, notices, mutants, sites, rules, popcount, titleFor, nextTitle, bookIndex, specimenName };
+  window.Subota.data = { brigades, tiers, specimens, tierBase, total, titles, gear, notices, mutants, sites, rules, payoutAt, keepAt, popcount, titleFor, nextTitle, bookIndex, specimenName };
 })();

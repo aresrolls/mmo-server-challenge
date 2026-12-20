@@ -25,7 +25,7 @@ let BRIGADE_MASK = 7;
 
 let GEAR_TIER_MAX = 3;
 let GEAR_MASK = 3;
-let GEAR_PRICES: u64[4] = [0, 1500, 6000, 20000];
+let GEAR_PRICES: u64[4] = [0, 1000, 4000, 15000];
 
 let DOSE_MAX = 10000;
 let DOSE_GAIN: u16[4] = [6, 5, 4, 3];
@@ -36,7 +36,7 @@ let DOSE_GLOW_BRIGHT = 5000;
 let DOSE_SICK = 8000;
 let DOSE_RECOVER = DOSE_GLOW_FAINT;
 let SICK_TICKS = 300;
-let CURE_PRICE = 250;
+let CURE_PRICE = 150;
 let CURE_DOSE = 2000;
 let MUTANT_RADIUS = rules::HOTSPOT_RADIUS;
 
@@ -45,6 +45,15 @@ let SPECIMEN_COUNTS: u8[6] = [8, 6, 5, 4, 3, 2];
 let SPECIMEN_FIRST: u8[6] = [0, 8, 14, 19, 23, 26];
 let SPECIMEN_TOTAL = 28;
 let ANNOUNCE_TIER = 5;
+let TOP_TIER = 3;
+let DEGRADED_TIER = 2;
+let FRESH_RANGE = 200;
+let STALE_RANGE = 1400;
+let PAYOUT_STEP = 20;
+let KEEP_STEP = 15;
+let PAYOUT_FLOOR = 40;
+let KEEP_FLOOR = 20;
+let SAMPLE_DEGRADED = 0x80;
 let ANNOUNCE_COOLDOWN_TICKS = 100;
 
 let CHAT_BYTES_MAX = 80;
@@ -159,6 +168,32 @@ fn wallet_gain(reward: u64, sick: bool) -> u64 {
     if sick { (reward + 1) / 2 } else { reward }
 }
 
+inline fn range_to(x: f32, y: f32, centre_x: f32, centre_y: f32) -> i64 {
+    let dx = x - centre_x;
+    let dy = y - centre_y;
+    return sqrt(dx * dx + dy * dy) as! i64;
+}
+
+fn payout_percent(range: i64) -> u64 {
+    (100 - (clamp(range, FRESH_RANGE, STALE_RANGE) - FRESH_RANGE) / PAYOUT_STEP) as! u64
+}
+
+fn keep_percent(range: i64) -> u64 {
+    (100 - (clamp(range, FRESH_RANGE, STALE_RANGE) - FRESH_RANGE) / KEEP_STEP) as! u64
+}
+
+fn field_value(reward: u64, percent: u64) -> u64 {
+    max((reward * percent + 50) / 100, 1)
+}
+
+fn luck_of(draw: u64) -> u64 {
+    ((draw & 0xFFFFFFFF) * 100) >> 32
+}
+
+fn keeps(tier: u16, range: i64, draw: u64) -> bool {
+    tier < TOP_TIER || luck_of(draw) < keep_percent(range)
+}
+
 fn specimen_of(tier: u16, draw: u64) -> u8 {
     mul_hi(draw, SPECIMEN_COUNTS[tier % TIER_COUNT]) as! u8
 }
@@ -167,15 +202,17 @@ fn book_bit(tier: u16, specimen: u8) -> u8 {
     SPECIMEN_FIRST[tier % TIER_COUNT] + specimen
 }
 
-fn collect(s: Sheet&, tier: u16, draw: u64) -> u8, u32 {
-    let reward = rules::outcome_reward(tier);
+fn collect(s: Sheet&, tier: u16, range: i64, draw: u64) -> u8, u32, bool {
+    let kept = keeps(tier, range, draw);
+    let paid_tier: u16 = if kept { tier } else { DEGRADED_TIER };
+    let value = field_value(rules::outcome_reward(paid_tier), payout_percent(range));
     let specimen = specimen_of(tier, draw);
-    let gained = wallet_gain(reward, s.sick);
+    let gained = wallet_gain(value, s.sick);
     let one: u32 = 1;
     s.wallet += gained;
-    s.book |= one << book_bit(tier, specimen);
-    s.round_score += reward as! u32;
-    return specimen, gained as! u32;
+    if kept { s.book |= one << book_bit(tier, specimen); }
+    s.round_score += value as! u32;
+    return specimen, gained as! u32, kept;
 }
 
 fn buy_gear(s: Sheet&, tier: u8) -> u8 {

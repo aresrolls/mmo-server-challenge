@@ -73,12 +73,14 @@ fn enroll(c: worker::Ctx, slot: i64) -> bool {
 fn sample(c: worker::Ctx, slot: i64, seq: u32, outcome: u16) -> bool {
     let g .= c.game;
     let p .= c.world.players[slot];
-    let specimen, gained = play::collect(p.sheet, outcome, rules::next_u64(g.generator));
-    if outcome == play::ANNOUNCE_TIER && stage_room(g, play::BUS_FIND_MAX) {
+    let range = play::range_to(p.x, p.y, c.world.spot.x as f32, c.world.spot.y as f32);
+    let specimen, gained, kept = play::collect(p.sheet, outcome, range, rules::next_u64(g.generator));
+    if kept && outcome == play::ANNOUNCE_TIER && stage_room(g, play::BUS_FIND_MAX) {
         g.staged = play::write_bus_find(g.outbox, g.staged, p.id, outcome as! u8, specimen, p.name);
     }
+    let mark: u8 = if kept { 0 } else { play::SAMPLE_DEGRADED };
     var frame: u8[play::SAMPLE_FRAME_SIZE] = [0; play::SAMPLE_FRAME_SIZE];
-    play::write_sample(frame, 0, seq, outcome as! u8, specimen, gained, p.sheet.wallet, p.sheet.book);
+    play::write_sample(frame, 0, seq, outcome as! u8 | mark, specimen, gained, p.sheet.wallet, p.sheet.book);
     return transport::rel_append(c.net, slot, frame);
 }
 

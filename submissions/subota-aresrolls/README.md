@@ -16,29 +16,39 @@ to leave before the dosimeter starts singing.
 - **Collect a sample** (the core `USE` action, once per second). Every sample is one of six
   rarity tiers, and within its tier one of several named specimens: 8, 6, 5, 4, 3 and 2 of
   them, 28 in all. Your **specimen book** records which ones you have found.
-- **Food stamps.** Each sample pays stamps into your **wallet**: 1, 5, 25, 100, 1,000 or
-  10,000 by tier. The wallet is what you spend. The lifetime total (the core balance) only
-  ever grows. Collecting once a second for a whole round brings in about 670 stamps in a
-  typical round and about 1,550 on average: one round in ten stays under 340, and the two
-  rarest tiers, which turn up in fewer than half the rounds, pay two thirds of everything.
+- **Food stamps.** Each sample pays stamps into your **wallet**: up to 1, 5, 25, 100, 1,000
+  or 10,000 by tier. The wallet is what you spend. The lifetime total (the core balance)
+  always grows by the full amount.
+- **Samples degrade with distance.** What the wallet gets depends on how far from the mutant
+  the sample was taken. Inside its radius a sample pays in full. From there the pay drops by
+  one point for every 20 units, down to 40% at 1,400 units and beyond. The three best tiers
+  (100 stamps and up, one sample in twenty, five sixths of all the stamps) are fragile as
+  well: inside the radius they always survive, further out the chance drops by one point for
+  every 15 units, down to one in five at 1,400 units. A find that does not survive is paid as
+  a tier-2 sample (25 stamps, times the distance percentage), stays out of the specimen book
+  and is not announced. The client shows both percentages for where you stand. A student
+  who follows the mutant and collects all the way brings in about 430 stamps in a typical
+  round and about 900 on average; one who never comes nearer than 2,400 units about 160 and
+  300, with a third as many surviving top finds.
 - **Radiation dose** runs from 0 to 100%. It rises while you stand in the mutant's radius and
   drains a third as fast once you leave, so it builds up from one sighting to the next. Your
   character glows brighter at 25%, 50% and 80%, and everybody nearby can see it.
 - **Sickness.** Stay at 80% or more for fifteen seconds in a row and you fall sick. Nothing
   about it is random. A sick student still walks and collects exactly as before, but the
   canteen pays only half the stamps per sample for as long as the sickness lasts. There are
-  two ways out. Treatment (250 stamps, a third of a typical round and about what a minute of
-  half pay loses) works at once, wherever you stand, and brings the dose back to 20%. Or keep
-  away from the mutant: a sick body sheds the dose three times as fast, and the sickness
+  two ways out. Treatment (150 stamps, a third of a follower's typical round) works at once,
+  wherever you stand, and brings the dose back to 20%. Or keep away from the mutant: a sick
+  body sheds the dose three times as fast, and the sickness
   passes by itself when the dose has drained below 25% and the glow is gone. From a full dose
   that takes just over a minute, so skipping one sighting, or arriving some 35 seconds late
   for it, is enough. Without gear, 15 seconds of every minute at the mutant can go on all
   day. Following it from one sighting straight to the next makes you sick in the third or
   fourth round, and after a treatment it takes three more.
-- **Canteen gear.** Three tiers, bought in order for 1,500, 6,000 and 20,000 stamps and kept
-  for the session. A student who collects all round typically affords the first in round 2,
-  the second around round 7 and the third around round 20; one who collects half as often
-  needs about twice as long. A 10,000-stamp find skips most of a tier but never the ladder.
+- **Canteen gear.** Three tiers, bought in order for 1,000, 4,000 and 15,000 stamps and kept
+  for the session. A student who follows the mutant typically affords the first in round 2
+  or 3, the second around round 7 and the third between rounds 20 and 25; one who keeps far
+  away needs round 6 for the first, round 23 for the second, and rarely sees the third. A
+  10,000-stamp find skips most of a tier but never the ladder.
   Each slows the dose (5, 4 and 3 points per tick instead of 6), which puts off the sickness
   of a student who never misses a sighting to about the fifth, the sixth and the eleventh
   round, and changes how you look to others.
@@ -46,9 +56,11 @@ to leave before the dosimeter starts singing.
   the same size as people come and go. Each mutant sighting is a round: when the mutant moves,
   every player receives a board with the eight brigades' averages per member, the winning
   brigade, their own contribution, and the best contributor of the round. Ranking by average
-  means a brigade cannot win on head count.
+  means a brigade cannot win on head count. The board counts samples at their distance value,
+  so a brigade that works close to the mutant outranks one that collects from afar.
 - **Chat** is local: a message reaches the players within 150 units of the speaker. The one
-  global message is the announcement of a tier-5 find, the rarest sample in the game.
+  global message is the announcement of a tier-5 find that survived, the rarest sample in the
+  game.
 
 ### How to play
 
@@ -207,9 +219,9 @@ these disconnects the client or answers with a `NOTICE`.
 | Opcode | Name | Payload | Sent |
 |---|---|---|---|
 | `0xB0` | `PROFILE` | `u64 wallet, u32 book, u16 dose, u16 sick_countdown, u8 gear, u8 brigade, u8 sick` | on join, after a purchase, after a cure, on falling sick, on recovering without a cure |
-| `0xB1` | `SAMPLE` | `u32 seq, u8 tier, u8 specimen, u32 gained, u64 wallet, u32 book` | right after the core `RESULT` of every accepted `USE`, in the same tick |
+| `0xB1` | `SAMPLE` | `u32 seq, u8 tier, u8 specimen, u32 gained, u64 wallet, u32 book` | right after the core `RESULT` of every accepted `USE`, in the same tick; bit 7 of `tier` is set when a top find degraded, bits 0-6 are the core outcome |
 | `0xB2` | `CHAT` | `u32 id, str text` | to players within 150 units of the speaker, the speaker included |
-| `0xB3` | `ANNOUNCE` | `u32 id, str name, u8 tier, u8 specimen` | to every player when anyone finds a tier-5 sample, at most once per 100 ticks (5 s); finds inside the cooldown are not announced |
+| `0xB3` | `ANNOUNCE` | `u32 id, str name, u8 tier, u8 specimen` | to every player when anyone finds a tier-5 sample that is not degraded, at most once per 100 ticks (5 s); finds inside the cooldown are not announced |
 | `0xB4` | `ROUND` | `u32 period, 8 x u32 averages, u8 winner, u32 yours, u32 best_id, u32 best_score, str best_name` | to every player in the tick the mutant moves |
 | `0xB5` | `NOTICE` | `u8 code` | 1 not enough stamps, 2 gear not available, 3 not sick, 4 chatting too fast |
 
@@ -229,7 +241,7 @@ these disconnects the client or answers with a `NOTICE`.
   but that one tick still drains at the rate of the old one; after a `CURE` the tick drains
   at the healthy rate. `sick_countdown` is the number of ticks left until sickness, 0 when
   not counting.
-- `CURE` costs 250 stamps, clears sickness and sets the dose to 2000.
+- `CURE` costs 150 stamps, clears sickness and sets the dose to 2000.
 - A sick player whose dose after the update is below 2500 (the dose at which the glow ends)
   is no longer sick from that tick on, and gets a `PROFILE`. From 10000 that is the 1251st
   tick outside the radius. Nothing is charged. The dose only drains outside the radius, so a
@@ -237,9 +249,21 @@ these disconnects the client or answers with a `NOTICE`.
 - With 30 s inside and 30 s outside every round, gear tier 0 / 1 / 2 / 3 first falls sick in
   round 4 / 5 / 6 / 12; with 32 s inside and 28 s outside, in round 3 / 4 / 6 / 10. With
   22.5 s inside it is round 6 / 10 / 23 / never.
-- While sick, `gained` is `(reward + 1) / 2` in integers, whichever way the sickness ends.
-  The core balance is unaffected.
-- Gear costs 1,500, 6,000 and 20,000 stamps for tiers 1, 2 and 3, bought in order.
+- Every sample has a range: the distance from the player to the mutant when the `USE` is
+  applied, computed in `f32` from the positions in `TICK_END` and `HOTSPOT` and rounded down
+  to a whole unit. With `span = clamp(range, 200, 1400) - 200`, the payout percentage is
+  `100 - span / 20` and the keep percentage is `100 - span / 15` (integer division), so 100
+  and 100 up to range 219 and 214, and 40 and 20 from range 1400.
+- A sample of tier 3, 4 or 5 is kept when `luck < keep percentage`, where `luck` is
+  `((draw & 0xFFFFFFFF) * 100) >> 32` and `draw` is the same 64-bit draw whose high part
+  picks the specimen. Tiers 0 to 2 are always kept. A sample that is not kept is degraded:
+  it is paid as tier 2, sets no book bit, is not announced, and its `SAMPLE` has bit 7 of
+  `tier` set. The specimen byte still names what was found.
+- The value of a sample is `max((reward * payout percentage + 50) / 100, 1)`, with the
+  reward of its tier, or of tier 2 when degraded: rounded half up, never less than one
+  stamp. `gained` is that value, or `(value + 1) / 2` while sick, whichever way the sickness
+  ends. The core `RESULT`, its outcome and the core balance are not affected by any of this.
+- Gear costs 1,000, 4,000 and 15,000 stamps for tiers 1, 2 and 3, bought in order.
 - Specimens per tier 0..5: 8, 6, 5, 4, 3, 2. Book bit = sum of the sizes of the lower tiers
   + specimen (tier bases 0, 8, 14, 19, 23, 26). The specimen is drawn uniformly from a
   generator of its own, after the core outcome roll and never touching the core's generator.
@@ -250,11 +274,12 @@ these disconnects the client or answers with a `NOTICE`.
   one tick old. With every worker's sizes within one of each other while players only join,
   the sizes over the whole server differ by at most the number of workers; after players
   leave, the following joins fill the gaps first.
-- `ROUND.averages` are, per brigade, the core rewards earned during the period by the players
+- `ROUND.averages` are, per brigade, the sample values (before any halving for sickness)
+  earned during the period by the players
   connected when it ends, divided by the number of those players, rounded down and saturated
   at `u32` (0 for an empty brigade). A member who collected nothing still counts. `winner` is
   the highest of these eight numbers, lowest index on ties; `yours` is the receiving player's
-  own rewards in the period; the best contributor is the player with the highest such sum
+  own sample values in the period; the best contributor is the player with the highest such sum
   who is still connected when the period ends (lowest id on ties; id 0 and an empty name when
   nobody scored).
 

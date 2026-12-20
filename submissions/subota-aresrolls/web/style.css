@@ -154,7 +154,10 @@ button:disabled { opacity: 0.45; cursor: default; }
 #wallet.bump { animation: bump 0.35s ease-out 1; }
 @keyframes bump { 0% { transform: scale(1.28); color: var(--amber); } 100% { transform: scale(1); } }
 .unit { font-size: 12px; color: var(--dim); min-width: 0; overflow: hidden; }
-#lifetime { font-size: 11.5px; color: var(--dim); margin: 1px 0 7px 28px; }
+#lifetime { font-size: 11.5px; color: var(--dim); margin: 1px 0 0 28px; }
+#yield { font-size: 11.5px; color: var(--amber); margin: 1px 0 7px 28px; min-height: 14px; white-space: nowrap; overflow: hidden; }
+#yield.full { color: #a6ff5c; }
+#yield.stale { color: #e8785f; }
 
 #dosebar {
   position: relative;
@@ -180,7 +183,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 #sickbox {
   position: absolute;
   right: 10px;
-  top: calc(128px + var(--sat));
+  top: calc(143px + var(--sat));
   width: 214px;
   padding: 9px 11px 11px;
   border-color: var(--red);
@@ -195,7 +198,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 #cards {
   position: absolute;
   right: 10px;
-  top: calc(240px + var(--sat));
+  top: calc(255px + var(--sat));
   width: 214px;
   display: flex;
   flex-direction: column;
@@ -218,6 +221,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .card.out { opacity: 0; transform: translateX(24px); }
 .card .tier { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; display: flex; justify-content: space-between; }
 .card .tier em { font-style: normal; color: #7a2a1a; }
+.card.lost { background: #cfc8b0; }
+.card.lost .what { text-decoration: line-through; text-decoration-color: #7a2a1a; }
 .card .what { font-size: 13px; font-weight: 700; line-height: 1.2; margin-top: 1px; }
 .card .gain { font-size: 11.5px; color: #55543f; }
 .card.big { padding: 9px 10px 10px; transform-origin: right center; animation: cardbig 0.5s ease-out 1; }
@@ -527,7 +532,8 @@ body.touch #chat { bottom: calc(200px + var(--sab)); }
   .idtext { padding: 5px 8px 6px; }
   #purse { width: calc(50vw - 14px); max-width: 214px; padding: 5px 8px 7px; }
   #wallet { font-size: 18px; }
-  #lifetime { margin-bottom: 4px; font-size: 10.5px; }
+  #lifetime { display: none; }
+  #yield { margin: 1px 0 4px 0; font-size: 10.5px; min-height: 13px; }
   #dosebar { height: 10px; }
   #sickbox { top: calc(156px + var(--sat)); width: 190px; padding: 7px 9px 9px; }
   #cards { top: calc(156px + var(--sat)); width: 176px; }
@@ -562,6 +568,7 @@ body.touch #chat { bottom: calc(200px + var(--sab)); }
 }
 
 @media (max-width: 350px) {
+  #yield { font-size: 10px; }
   #doseline { font-size: 10.5px; }
   #stick { left: 8px; width: 104px; height: 104px; }
   body.touch #actions { width: 190px; }

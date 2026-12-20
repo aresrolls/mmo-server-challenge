@@ -42,8 +42,8 @@ fn test_constants() {
     check(play::DOSE_DRAIN == 2 && play::DOSE_DRAIN_SICK == 6 && play::DOSE_DRAIN_SICK >= play::DOSE_GAIN[0], "dose drains 2 per tick, 6 while sick, and the sick drain is no slower than the fastest gain");
     check(play::DOSE_MAX == 10000 && play::DOSE_SICK == 8000 && play::SICK_TICKS == 300, "dose limits");
     check(play::DOSE_RECOVER == 2500 && play::DOSE_RECOVER == play::DOSE_GLOW_FAINT && play::CURE_DOSE < play::DOSE_RECOVER, "sickness passes where the glow ends, and a cure leaves the dose below that");
-    check(play::GEAR_PRICES[1] == 1500 && play::GEAR_PRICES[2] == 6000 && play::GEAR_PRICES[3] == 20000, "gear prices");
-    check(play::CURE_PRICE == 250 && play::CURE_DOSE == 2000, "cure price and dose");
+    check(play::GEAR_PRICES[1] == 1000 && play::GEAR_PRICES[2] == 4000 && play::GEAR_PRICES[3] == 15000, "gear prices");
+    check(play::CURE_PRICE == 150 && play::CURE_DOSE == 2000, "cure price and dose");
     check(play::CHAT_BYTES_MAX == 80 && play::CHAT_COOLDOWN_TICKS == 40 && play::CHAT_RANGE == 150.0, "chat limits");
     check(play::MUTANT_RADIUS == 200.0, "mutant radius is the hotspot radius");
     var first = 0;
@@ -186,18 +186,18 @@ fn test_recovery() {
     var patient = play::enroll(0);
     stand(patient, true, 1633);
     patient.wallet = 60;
-    let before, halved = play::collect(patient, 3, 0);
+    let before, halved, first_kept = play::collect(patient, 3, 0, 0);
     check(halved == 50, "sick pay is halved");
     stand(patient, false, 1216);
-    let waiting, still_halved = play::collect(patient, 3, 0);
+    let waiting, still_halved, second_kept = play::collect(patient, 3, 0, 0);
     check(patient.sick && still_halved == 50, "pay stays halved until the sickness passes");
     stand(patient, false, 1);
-    let after, full = play::collect(patient, 3, 0);
+    let after, full, third_kept = play::collect(patient, 3, 0, 0);
     check(!patient.sick && full == 100 && patient.wallet == 260, "pay is whole again after recovering without treatment, and the wallet was never charged");
 
     var buyer = play::enroll(0);
     stand(buyer, true, 1633);
-    buyer.wallet = 250;
+    buyer.wallet = 150;
     check(play::cure(buyer) == play::NOTICE_NONE && !buyer.sick && buyer.dose == 2000 && buyer.wallet == 0, "treatment still works at once");
     check(play::flags(buyer) == 0, "a treated player shows neither sickness nor glow");
     check(!play::expose(buyer, false) && !buyer.sick && buyer.dose == 1998, "a treated player is not reported as recovering and drains at the healthy rate");
@@ -256,7 +256,7 @@ fn test_recovery() {
     }
 
     var treated = play::enroll(0);
-    treated.wallet = 1000;
+    treated.wallet = 600;
     var cured_in: i64[..8] = [];
     for visit in 12 {
         for tick in 1200 {
@@ -364,23 +364,24 @@ fn test_brigades() {
 fn test_purchases() {
     var s = play::enroll(0);
     check(play::buy_gear(s, 1) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 0, "tier 1 with an empty wallet");
-    s.wallet = 1499;
-    check(play::buy_gear(s, 1) == play::NOTICE_NOT_ENOUGH_STAMPS && s.wallet == 1499, "tier 1 with 1499 stamps");
-    s.wallet = 1500;
+    s.wallet = 999;
+    check(play::buy_gear(s, 1) == play::NOTICE_NOT_ENOUGH_STAMPS && s.wallet == 999, "tier 1 with 999 stamps");
+    s.wallet = 1000;
     check(play::buy_gear(s, 2) == play::NOTICE_GEAR_NOT_AVAILABLE, "tier 2 before tier 1");
     check(play::buy_gear(s, 0) == play::NOTICE_GEAR_NOT_AVAILABLE, "tier 0 is not for sale");
     check(play::buy_gear(s, 4) == play::NOTICE_GEAR_NOT_AVAILABLE && play::buy_gear(s, 255) == play::NOTICE_GEAR_NOT_AVAILABLE, "unknown tiers");
-    check(play::buy_gear(s, 1) == play::NOTICE_NONE && s.gear == 1 && s.wallet == 0, "tier 1 costs 1500");
-    s.wallet = 5999;
-    check(play::buy_gear(s, 1) == play::NOTICE_GEAR_NOT_AVAILABLE && s.wallet == 5999, "tier 1 twice");
+    check(play::buy_gear(s, 1) == play::NOTICE_NONE && s.gear == 1 && s.wallet == 0, "tier 1 costs 1000");
+    s.wallet = 3999;
+    check(play::buy_gear(s, 1) == play::NOTICE_GEAR_NOT_AVAILABLE && s.wallet == 3999, "tier 1 twice");
     check(play::buy_gear(s, 3) == play::NOTICE_GEAR_NOT_AVAILABLE, "tier 3 before tier 2");
-    check(play::buy_gear(s, 2) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 1 && s.wallet == 5999, "tier 2 with 5999 stamps");
-    s.wallet = 27000;
-    check(play::buy_gear(s, 2) == play::NOTICE_NONE && s.gear == 2 && s.wallet == 21000, "tier 2 costs 6000");
-    s.wallet = 19999;
-    check(play::buy_gear(s, 3) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 2 && s.wallet == 19999, "tier 3 with 19999 stamps");
-    s.wallet = 21000;
-    check(play::buy_gear(s, 3) == play::NOTICE_NONE && s.gear == 3 && s.wallet == 1000, "tier 3 costs 20000");
+    check(play::buy_gear(s, 2) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 1 && s.wallet == 3999, "tier 2 with 3999 stamps");
+    s.wallet = 20000;
+    check(play::buy_gear(s, 2) == play::NOTICE_NONE && s.gear == 2 && s.wallet == 16000, "tier 2 costs 4000");
+    s.wallet = 14999;
+    check(play::buy_gear(s, 3) == play::NOTICE_NOT_ENOUGH_STAMPS && s.gear == 2 && s.wallet == 14999, "tier 3 with 14999 stamps");
+    s.wallet = 16000;
+    check(play::buy_gear(s, 3) == play::NOTICE_NONE && s.gear == 3 && s.wallet == 1000, "tier 3 costs 15000");
+    check(rules::OUTCOME_REWARDS[5] < play::GEAR_PRICES[1] + play::GEAR_PRICES[2] + play::GEAR_PRICES[3], "the largest single find does not pay for the whole ladder");
     check(play::buy_gear(s, 3) == play::NOTICE_GEAR_NOT_AVAILABLE && play::buy_gear(s, 4) == play::NOTICE_GEAR_NOT_AVAILABLE, "nothing past tier 3");
 
     var p = play::enroll(0);
@@ -388,10 +389,10 @@ fn test_purchases() {
     check(play::cure(p) == play::NOTICE_NOT_SICK && p.wallet == 500, "cure while healthy");
     p.sick = true;
     p.dose = 9000;
-    p.wallet = 249;
-    check(play::cure(p) == play::NOTICE_NOT_ENOUGH_STAMPS && p.sick && p.dose == 9000 && p.wallet == 249, "cure with 249 stamps");
-    p.wallet = 250;
-    check(play::cure(p) == play::NOTICE_NONE && !p.sick && p.dose == 2000 && p.wallet == 0 && p.hot_ticks == 0, "cure costs 250 and sets the dose to 2000");
+    p.wallet = 149;
+    check(play::cure(p) == play::NOTICE_NOT_ENOUGH_STAMPS && p.sick && p.dose == 9000 && p.wallet == 149, "cure with 149 stamps");
+    p.wallet = 150;
+    check(play::cure(p) == play::NOTICE_NONE && !p.sick && p.dose == 2000 && p.wallet == 0 && p.hot_ticks == 0, "cure costs 150 and sets the dose to 2000");
     check(play::cure(p) == play::NOTICE_NOT_SICK, "cure twice");
 }
 
@@ -400,14 +401,139 @@ fn test_wallet() {
     check(play::wallet_gain(1, true) == 1 && play::wallet_gain(5, true) == 3 && play::wallet_gain(25, true) == 13 &&
           play::wallet_gain(100, true) == 50 && play::wallet_gain(1000, true) == 500 && play::wallet_gain(10000, true) == 5000, "sick gain is (reward + 1) / 2");
     var s = play::enroll(5);
-    let specimen, gained = play::collect(s, 2, 0);
+    let specimen, gained, kept = play::collect(s, 2, 0, 0);
     check(specimen == 0 && gained == 25 && s.wallet == 25 && s.round_score == 25 && s.book == 1 << 14, "healthy tier 2 sample");
     s.sick = true;
-    let second, halved = play::collect(s, 1, 0xFFFFFFFFFFFFFFFF);
+    let second, halved, also_kept = play::collect(s, 1, 0, 0xFFFFFFFFFFFFFFFF);
     check(second == 5 && halved == 3 && s.wallet == 28 && s.round_score == 30, "sick sample halves the wallet gain, not the round score");
     check(s.book == (1 << 14) | (1 << 13), "book keeps both specimens");
-    play::collect(s, 2, 0);
+    play::collect(s, 2, 0, 0);
     check(s.book == (1 << 14) | (1 << 13) && s.wallet == 41, "a repeated specimen sets no new bit");
+}
+
+fn test_distance() {
+    check(play::TOP_TIER == 3 && play::DEGRADED_TIER == 2 && play::FRESH_RANGE == 200 && play::STALE_RANGE == 1400 &&
+          play::PAYOUT_FLOOR == 40 && play::KEEP_FLOOR == 20 && play::SAMPLE_DEGRADED == 0x80, "distance rule constants");
+    check(play::FRESH_RANGE == play::MUTANT_RADIUS as! i64, "samples are fresh exactly inside the mutant radius");
+    check(play::range_to(0.0, 0.0, 300.0, 400.0) == 500 && play::range_to(9500.0, 500.0, 9500.0, 500.0) == 0 &&
+          play::range_to(100.0, 100.0, 100.0, 299.9) == 199 && play::range_to(100.0, 100.0, 100.0, 300.0) == 200, "range is the distance in whole units, rounded down");
+    check(play::payout_percent(0) == 100 && play::payout_percent(200) == 100 && play::payout_percent(219) == 100 && play::payout_percent(220) == 99 &&
+          play::payout_percent(800) == 70 && play::payout_percent(1399) == 41 && play::payout_percent(1400) == 40 && play::payout_percent(14000) == 40,
+          "payout is 100 percent inside the radius and loses a point every 20 units down to 40 at 1400");
+    check(play::keep_percent(0) == 100 && play::keep_percent(200) == 100 && play::keep_percent(214) == 100 && play::keep_percent(215) == 99 &&
+          play::keep_percent(800) == 60 && play::keep_percent(1399) == 21 && play::keep_percent(1400) == 20 && play::keep_percent(14000) == 20,
+          "keep chance is 100 percent inside the radius and loses a point every 15 units down to 20 at 1400");
+    check(play::payout_percent(1400) == play::PAYOUT_FLOOR && play::keep_percent(1400) == play::KEEP_FLOOR, "both floors are reached at the same range");
+    var falling = true;
+    for range in 1..3000 {
+        if play::payout_percent(range) > play::payout_percent(range - 1) || play::keep_percent(range) > play::keep_percent(range - 1) { falling = false; }
+    }
+    check(falling, "neither percentage ever rises with range");
+    check(play::field_value(1, 100) == 1 && play::field_value(5, 100) == 5 && play::field_value(25, 100) == 25 && play::field_value(100, 100) == 100 &&
+          play::field_value(1000, 100) == 1000 && play::field_value(10000, 100) == 10000, "full value at 100 percent");
+    check(play::field_value(1, 40) == 1 && play::field_value(5, 40) == 2 && play::field_value(25, 40) == 10 && play::field_value(100, 40) == 40 &&
+          play::field_value(1000, 40) == 400 && play::field_value(10000, 40) == 4000, "values at the 40 percent floor");
+    check(play::field_value(5, 70) == 4 && play::field_value(5, 69) == 3 && play::field_value(25, 70) == 18 && play::field_value(25, 61) == 15 &&
+          play::field_value(1, 49) == 1 && play::field_value(1, 99) == 1, "value rounds half up and never below one stamp");
+    check(play::luck_of(0) == 0 && play::luck_of(0xFFFFFFFFFFFFFFFF) == 99 && play::luck_of(0xFFFFFFFF00000000) == 0 && play::luck_of(0x80000000) == 50, "luck is 0..99 from the low half of the draw");
+    var ordinary_kept = true;
+    for tier: u16 in 0..3 {
+        if !play::keeps(tier, 5000, 0xFFFFFFFFFFFFFFFF) { ordinary_kept = false; }
+    }
+    check(ordinary_kept, "tiers 0 to 2 are never degraded");
+    var near_kept = true;
+    var generator = rules::SplitMix { 2024 };
+    for draw in 20000 {
+        if !play::keeps(3 + (draw % 3) as! u16, draw % 201, rules::next_u64(generator)) { near_kept = false; }
+    }
+    check(near_kept, "inside the radius every top find is kept, over 20000 draws");
+    let ranges: i64[5] = [230, 500, 800, 1100, 4000];
+    let expected: i64[5] = [98, 80, 60, 40, 20];
+    for at in 5 {
+        var counter = rules::SplitMix { 77 + at as u64 };
+        var kept = 0;
+        for draw in 100000 {
+            if play::keeps(4, ranges[at], rules::next_u64(counter)) { kept += 1; }
+        }
+        let wanted = expected[at] * 1000;
+        check(play::keep_percent(ranges[at]) == expected[at] as! u64 && kept > wanted - 800 && kept < wanted + 800,
+              str("at range ", ranges[at], " a top find is kept ", kept, " times in 100000, expected ", wanted, " within 800"));
+    }
+    var tiers_apart = rules::SplitMix { 31 };
+    var by_specimen: i64[4] = [0; 4];
+    var kept_by_specimen: i64[4] = [0; 4];
+    for draw in 80000 {
+        let value = rules::next_u64(tiers_apart);
+        let specimen = play::specimen_of(3, value);
+        by_specimen[specimen & 3] += 1;
+        if play::keeps(3, 800, value) { kept_by_specimen[specimen & 3] += 1; }
+    }
+    var independent = true;
+    for specimen in 4 {
+        let share = kept_by_specimen[specimen] * 1000 / by_specimen[specimen];
+        if share < 580 || share > 620 { independent = false; }
+    }
+    check(independent, "the keep roll does not depend on which specimen was drawn");
+
+    var near = play::enroll(0);
+    let near_specimen, near_gained, near_keeps = play::collect(near, 5, 150, 0xFFFFFFFFFFFFFFFF);
+    check(near_keeps && near_specimen == 1 && near_gained == 10000 && near.wallet == 10000 && near.round_score == 10000 && near.book == 1 << 27,
+          "a tier 5 find inside the radius pays in full and enters the book whatever the draw");
+    var far = play::enroll(0);
+    let far_specimen, far_gained, far_keeps = play::collect(far, 5, 3000, 0xFFFFFFFFFFFFFFFF);
+    check(!far_keeps && far_specimen == 1 && far_gained == 10 && far.wallet == 10 && far.round_score == 10 && far.book == 0,
+          "a degraded tier 5 find far away pays 40 percent of a tier 2 sample and stays out of the book");
+    let lucky_specimen, lucky_gained, lucky_keeps = play::collect(far, 4, 3000, 0);
+    check(lucky_keeps && lucky_gained == 400 && far.wallet == 410 && far.round_score == 410 && far.book == 1 << 23,
+          "a kept tier 4 find far away pays 40 percent of 1000 and enters the book");
+    var middle = play::enroll(0);
+    let mid_specimen, mid_gained, mid_keeps = play::collect(middle, 3, 800, 0x99999999);
+    check(mid_keeps && mid_gained == 70 && middle.book == 1 << 19, "at range 800 a tier 3 find is kept on luck 59 and pays 70");
+    let edge_specimen, edge_gained, edge_keeps = play::collect(middle, 3, 800, 0x9999999A);
+    check(!edge_keeps && edge_gained == 18 && middle.wallet == 88 && middle.round_score == 88, "and degraded on luck 60, paying 70 percent of 25 rounded half up");
+    let common_specimen, common_gained, common_keeps = play::collect(middle, 1, 800, 0xFFFFFFFFFFFFFFFF);
+    check(common_keeps && common_gained == 4 && middle.book == (1 << 19) | (1 << 13), "an ordinary sample at range 800 pays 70 percent and always enters the book");
+
+    var ill = play::enroll(0);
+    ill.sick = true;
+    let ill_specimen, ill_gained, ill_keeps = play::collect(ill, 4, 800, 0);
+    check(ill_keeps && ill_gained == 350 && ill.wallet == 350 && ill.round_score == 700, "sickness halves the distance value: 1000 at 70 percent, halved, with the round score unhalved");
+    let worse_specimen, worse_gained, worse_keeps = play::collect(ill, 4, 800, 0xFFFFFFFFFFFFFFFF);
+    check(!worse_keeps && worse_gained == 9 && ill.wallet == 359 && ill.round_score == 718, "a degraded find while sick: 25 at 70 percent is 18, halved to 9");
+    let low_specimen, low_gained, low_keeps = play::collect(ill, 1, 3000, 0);
+    check(low_gained == 1 && ill.wallet == 360 && ill.round_score == 720, "5 at 40 percent is 2, halved to 1");
+    let least_specimen, least_gained, least_keeps = play::collect(ill, 0, 3000, 0);
+    check(least_gained == 1 && ill.wallet == 361, "no sample ever pays nothing");
+
+    var near_total: u64 = 0;
+    var far_total: u64 = 0;
+    var far_kept = 0;
+    var far_lost = 0;
+    var rolls = rules::SplitMix { 1986 };
+    var visitor = play::enroll(0);
+    var absentee = play::enroll(0);
+    for draw in 200000 {
+        let roll = mul_hi(rules::next_u64(rolls), 1000);
+        var tier: u16 = 0;
+        var edge: u64 = 0;
+        for weight in rules::OUTCOME_WEIGHTS {
+            edge += weight;
+            if roll < edge { break; }
+            tier += 1;
+        }
+        let value = rules::next_u64(rolls);
+        let a, here, here_kept = play::collect(visitor, tier, 100, value);
+        let b, there, there_kept = play::collect(absentee, tier, 2500, value);
+        near_total += here;
+        far_total += there;
+        if tier >= 3 {
+            if there_kept { far_kept += 1; } else { far_lost += 1; }
+        }
+    }
+    check(near_total > 5000000 && far_total * 5 < near_total && far_total * 9 > near_total,
+          str("200000 samples pay ", near_total, " inside the radius and ", far_total, " far away, between a ninth and a fifth"));
+    check(far_kept * 4 > far_lost * 9 / 10 && far_kept * 4 < far_lost * 11 / 10 && visitor.book == (1 << 28) - 1,
+          str("far away ", far_kept, " top finds kept and ", far_lost, " degraded, one in five; the near book is full"));
 }
 
 fn test_specimens() {
@@ -440,7 +566,7 @@ fn test_specimens() {
     check(even, "tier 0 specimens are uniform within 5 percent over 80000 draws");
     var s = play::enroll(0);
     var all = rules::SplitMix { 5 };
-    for draw in 4000 { play::collect(s, (draw % 6) as! u16, rules::next_u64(all)); }
+    for draw in 4000 { play::collect(s, (draw % 6) as! u16, 0, rules::next_u64(all)); }
     check(s.book == (1 << 28) - 1, "a full book has exactly 28 bits");
 }
 
@@ -519,6 +645,8 @@ fn test_frames() {
 
     let sample: u8[25] = [23, 0, 0xB1, 0x78, 0x56, 0x34, 0x12, 4, 2, 0xE8, 3, 0, 0, 9, 8, 7, 6, 5, 4, 3, 2, 0, 0, 0, 2];
     check(play::write_sample(out, 0, 0x12345678, 4, 2, 1000, 0x0203040506070809, 1 << 25) == 25 && out[..25] == sample, "SAMPLE bytes");
+    play::write_sample(out, 0, 0x12345678, 4 | play::SAMPLE_DEGRADED, 2, 18, 0x0203040506070809, 0);
+    check(out[7] == 0x84 && out[8] == 2 && out[9] == 18 && out[1] == 0 && out[0] == 23, "a degraded SAMPLE keeps its layout and sets the top bit of the tier byte");
 
     let notice: u8[4] = [2, 0, 0xB5, 3];
     check(play::write_notice(out, 0, 3) == 4 && out[..4] == notice, "NOTICE bytes");
@@ -706,6 +834,7 @@ fn main() {
     test_brigades();
     test_purchases();
     test_wallet();
+    test_distance();
     test_specimens();
     test_flags();
     test_chat_rules();
