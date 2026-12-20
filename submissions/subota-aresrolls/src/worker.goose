@@ -229,7 +229,7 @@ fn join(c: Ctx, slot: i64, raw_name: const u8[:]) -> bool {
     p.generation = p.generation % GENERATION_LAST + 1;
     p.id = (p.generation << 16) | (w.first_slot + slot) as u32;
     p.name = wire::player_name(raw_name, NAME_PREFIX, p.id);
-    p.x, p.y = rules::spawn_point(terrain, w.generator);
+    p.x, p.y = rules::spawn_point(terrain, w.generator, w.spot.x, w.spot.y);
     p.ux = 0.0;
     p.uy = 0.0;
     p.layer = rules::SPAWN_LAYER;

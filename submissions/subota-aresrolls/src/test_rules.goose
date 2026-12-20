@@ -381,7 +381,7 @@ fn test_tidepool() {
     var generator = rules::worker_generator(11, 0);
     var on_foot = 0;
     for spawn in 100000 {
-        let x, y = rules::spawn_point(terrain, generator);
+        let x, y = rules::spawn_point(terrain, generator, NOWHERE, NOWHERE);
         if rules::allowed_at(terrain, x, y, 0) { on_foot += 1; }
     }
     check(on_foot == 100000, "Tidepool map: 100000 spawn points all allow layer 0");
@@ -544,6 +544,70 @@ fn test_odds() {
     check(small_worst < 5.0, str("USE odds over a short run of 2000 rolls, worst deviation ", small_worst, " sigma"));
 }
 
+let NOWHERE = -1.0e9;
+
+fn away(x: f32, y: f32, from_x: f64, from_y: f64) -> f64 {
+    sqrt((x - from_x) * (x - from_x) + (y - from_y) * (y - from_y))
+}
+
+fn test_spawn_clearance() {
+    rules::make_open(terrain);
+    var generator = rules::worker_generator(17, 2);
+    var nearest = 1.0e9;
+    var ring = 0;
+    var corner = 0;
+    for spawn in 400000 {
+        let x, y = rules::spawn_point(terrain, generator, 3500.0, 6500.0);
+        let distance = away(x, y, 3500.0, 6500.0);
+        nearest = min(nearest, distance);
+        if distance < 2.0 * rules::SPAWN_CLEARANCE { ring += 1; }
+        if x >= 7500.0 && y < 2500.0 { corner += 1; }
+    }
+    let open_share = 1.0 - 3.141592653589793 * rules::SPAWN_CLEARANCE * rules::SPAWN_CLEARANCE / 1.0e8;
+    let ring_wanted = 400000 * 3.0 * (1.0 - open_share) / open_share;
+    let corner_wanted = 400000 * 0.0625 / open_share;
+    check(nearest >= rules::SPAWN_CLEARANCE, str("open map: 400000 spawn points keep ", rules::SPAWN_CLEARANCE, " units from the mutant (nearest ", nearest, ")"));
+    check(abs(ring - ring_wanted) < 5.0 * sqrt(ring_wanted) && abs(corner - corner_wanted) < 5.0 * sqrt(corner_wanted),
+        str("open map: outside the clearance the spawn density is uniform (", ring, " just outside it for ", ring_wanted, ", ", corner, " in a far corner for ", corner_wanted, ")"));
+    var edge_nearest = 1.0e9;
+    var edge_inside = 0;
+    for spawn in 100000 {
+        let x, y = rules::spawn_point(terrain, generator, 500.0, 9500.0);
+        edge_nearest = min(edge_nearest, away(x, y, 500.0, 9500.0));
+        if x >= 0.0 && x <= 10000.0 && y >= 0.0 && y <= 10000.0 { edge_inside += 1; }
+    }
+    check(edge_nearest >= rules::SPAWN_CLEARANCE && edge_inside == 100000, "open map: a mutant near a corner keeps its clearance and spawns stay inside the world");
+    load_variant(0);
+    var on_foot = 0;
+    var kept = 0;
+    for spawn in 100000 {
+        let x, y = rules::spawn_point(terrain, generator, 6500.0, 3500.0);
+        if rules::allowed_at(terrain, x, y, 0) { on_foot += 1; }
+        if away(x, y, 6500.0, 3500.0) >= rules::SPAWN_CLEARANCE { kept += 1; }
+    }
+    check(on_foot == 100000 && kept == 100000, "map A: 100000 spawn points allow layer 0 and keep clear of the mutant");
+    rules::make_open(terrain);
+    for &cell in terrain.cells { cell = 2; }
+    terrain.open = false;
+    set_cell(terrain, 123, 321, 3);
+    let near_x, near_y = rules::cell_centre(321 * 400 + 123);
+    let x, y = rules::spawn_point(terrain, generator, near_x, near_y);
+    check(rules::cell_of(x, y) == 321 * 400 + 123, "a map whose only layer-0 cell is beside the mutant still spawns in that cell");
+    set_cell(terrain, 300, 20, 3);
+    let far_x, far_y = rules::spawn_point(terrain, generator, near_x, near_y);
+    check(rules::cell_of(far_x, far_y) == 20 * 400 + 300, "with a second layer-0 cell far from the mutant, the spawn is the far cell");
+    var first = rules::worker_generator(99, 3);
+    var second = rules::worker_generator(99, 3);
+    rules::make_open(terrain);
+    var repeated = true;
+    for spawn in 1000 {
+        let ax, ay = rules::spawn_point(terrain, first, 6500.0, 6500.0);
+        let bx, by = rules::spawn_point(terrain, second, 6500.0, 6500.0);
+        if ax != bx || ay != by { repeated = false; }
+    }
+    check(repeated, "the same generator state and mutant give the same spawn points");
+}
+
 fn test_spawn() {
     rules::make_open(terrain);
     var generator = rules::worker_generator(5, 1);
@@ -552,7 +616,7 @@ fn test_spawn() {
     var sum_y = 0.0;
     var quadrants: i64[4] = [0; 4];
     for spawn in 400000 {
-        let x, y = rules::spawn_point(terrain, generator);
+        let x, y = rules::spawn_point(terrain, generator, NOWHERE, NOWHERE);
         if x >= 0.0 && x <= 10000.0 && y >= 0.0 && y <= 10000.0 { inside += 1; }
         sum_x += x;
         sum_y += y;
@@ -563,7 +627,7 @@ fn test_spawn() {
     load_variant(0);
     var on_foot = 0;
     for spawn in 100000 {
-        let x, y = rules::spawn_point(terrain, generator);
+        let x, y = rules::spawn_point(terrain, generator, NOWHERE, NOWHERE);
         if rules::allowed_at(terrain, x, y, 0) { on_foot += 1; }
     }
     check(on_foot == 100000, "map A: 100000 spawn points all on cells allowing layer 0");
@@ -571,7 +635,7 @@ fn test_spawn() {
     for &cell in terrain.cells { cell = 2; }
     terrain.open = false;
     set_cell(terrain, 123, 321, 3);
-    let x, y = rules::spawn_point(terrain, generator);
+    let x, y = rules::spawn_point(terrain, generator, NOWHERE, NOWHERE);
     check(rules::cell_of(x, y) == 321 * 400 + 123, "a map with one layer-0 cell spawns in that cell");
 }
 
@@ -614,6 +678,7 @@ fn main() {
     test_use_cooldown();
     test_odds();
     test_spawn();
+    test_spawn_clearance();
     test_hotspot_ticks();
     print(checks - failures, " of ", checks, " checks passed");
     if failures > 0 { exit(1); }

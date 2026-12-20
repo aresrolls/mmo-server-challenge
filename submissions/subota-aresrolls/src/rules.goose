@@ -37,6 +37,7 @@ let REJECT_LAYER_NOT_ALLOWED = 16;
 let REJECT_LAYER_LOCKED = 17;
 
 let SPAWN_TRIES = 4096;
+let SPAWN_CLEARANCE = 600.0;
 
 let SPLITMIX_INCREMENT = 0x9E3779B97F4A7C15;
 let SPLITMIX_FIRST_MULTIPLIER = 0xBF58476D1CE4E5B9;
@@ -370,15 +371,35 @@ inline fn uniform_coordinate(generator: SplitMix&) -> f32 {
     return mantissa * (WORLD_SIZE * UNIT_OF_24_BITS);
 }
 
-fn spawn_point(terrain: Terrain&, generator: SplitMix&) -> f32, f32 {
-    if terrain.open { return uniform_coordinate(generator), uniform_coordinate(generator); }
+inline fn clear_of(x: f32, y: f32, avoid_x: f64, avoid_y: f64) -> bool {
+    let dx = x - avoid_x;
+    let dy = y - avoid_y;
+    return dx * dx + dy * dy >= SPAWN_CLEARANCE * SPAWN_CLEARANCE;
+}
+
+fn spawn_point(terrain: Terrain&, generator: SplitMix&, avoid_x: f64, avoid_y: f64) -> f32, f32 {
+    var near_x: f32 = 0.0;
+    var near_y: f32 = 0.0;
+    var near_found = false;
     for attempt in SPAWN_TRIES {
         let x = uniform_coordinate(generator);
         let y = uniform_coordinate(generator);
-        if allowed_at(terrain, x, y, SPAWN_LAYER) { return x, y; }
+        guard terrain.open || allowed_at(terrain, x, y, SPAWN_LAYER) else { continue; }
+        if clear_of(x, y, avoid_x, avoid_y) { return x, y; }
+        if !near_found {
+            near_x = x;
+            near_y = y;
+            near_found = true;
+        }
     }
+    if near_found { return near_x, near_y; }
+    var spare = -1;
     for cell in CELL_COUNT {
-        if allowed(terrain, cell, SPAWN_LAYER) { return cell_centre(cell); }
+        guard allowed(terrain, cell, SPAWN_LAYER) else { continue; }
+        let x, y = cell_centre(cell);
+        if clear_of(x, y, avoid_x, avoid_y) { return x, y; }
+        if spare < 0 { spare = cell; }
     }
+    if spare >= 0 { return cell_centre(spare); }
     return 0.0, 0.0;
 }

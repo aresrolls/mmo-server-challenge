@@ -81,7 +81,8 @@ connection in the same way. The server has no notion of what kind of client is c
   kernels written with AVX2 and AVX-512 intrinsics.
 - Client: plain HTML and JavaScript in `web/`, no build step.
 - Map: `terrain.txt`. It has no walls and no blocked cells; every cell can be walked, and
-  players spawn at uniformly random coordinates over the whole map. The mutant appears only
+  players spawn at uniformly random coordinates anywhere on the map except within 600 units
+  of the mutant's current position. The mutant appears only
   at 16 fixed sites (see "The map" below).
 
 ## The map
@@ -184,6 +185,16 @@ shim asks the CPU what it has: with AVX-512F and VL it uses mask compares and co
 256-bit registers, with AVX2 and BMI2 it uses AVX2, and otherwise the server runs the Goose
 loops. `SUBOTA_SIMD` lowers that choice, and the `subota env` line reports it. Stretches
 shorter than 8 rows always take the scalar loop.
+
+**Spawns.** A new player's position is drawn uniformly over the map and drawn again while
+it is on a cell that does not allow layer 0 or within 600 units of the mutant's current
+centre (`spawn_point` in `rules.goose`, `SPAWN_CLEARANCE`). The 600 units are the 300-unit
+disc the crowd stands in, the 150 units a player sees, and 150 units for one walk of a
+player who otherwise stands still, so nobody joins inside the crowd or in sight of it. About
+1.1% of draws are rejected. After 4,096 draws the first allowed position seen is used even
+if it is near the mutant, and a map with almost no layer-0 cells falls back to scanning the
+cells, so a spawn is always a valid position. The other fifteen sites are not avoided and
+not favoured.
 
 **Datagram trains.** A player's tick is written as a *train*: consecutive `DATA` datagrams
 of one fixed size (1,395 bytes: the 21-byte header, a `STATE` header and 105 records), with
@@ -406,6 +417,26 @@ kernels halve the selection of a converging crowd and take a fifth off a standin
 copy that follows is limited by memory and is unchanged. In a live run on this VM (2,000
 players on one worker, where a crowd is a tenth as dense) the build phase did not change
 measurably: 3.2 ms per tick with either build, run side by side.
+
+**Spawn clearance.** The rule's direct effect is that nobody joins inside the crowd: with
+uniform spawning 0.64% of joins land within 450 units of the mutant, where the newcomer and
+up to 2,600 neighbours (at 26,000 players) exchange `INFO` frames at once. Its effect on
+steady traffic is too small to measure. A fifth of the bots stay near where they spawned,
+walking 30 to 150 units now and then. A simulation of that (5,200 such players joining over
+26 minutes while the mutant moves between the sixteen sites, then five more minutes) puts
+14.8 of them inside the crowd's disc and 33.2 within 450 units of the active site with
+uniform spawning, 13.9 and 31.6 with the 600-unit clearance, and 14.3 and 32.3 with a
+1,500-unit clearance, which pushes more spawns towards the other sites than it keeps away
+from this one. Keeping spawns 450 units away from all sixteen sites would leave 7.8 and
+19.7. One such player deep in the crowd costs about 1,700 records per tick, its own view and
+its row in its neighbours' views, so all of them together are about 24,000 of the 7.5
+million records per tick, and avoiding all sixteen sites would save about 0.15%. That
+exclusion was not built. Live, with 2,000 players on one worker joining at 1,000 a minute
+and then held for 180 seconds, two runs before the rule and two after, each pair side by
+side: 48,958 and 48,581 records per tick before, 54,315 and 50,039 after; 5,788 and 5,742
+bytes per player per second before, 6,313 and 5,846 after. Two servers with the same spawn
+rule, run side by side, differ by as much (33,460 and 35,688 records per tick), and the load
+generator was short of CPU in all of these runs.
 
 The conformance check (`tide-bot --mode check --count 200 --secs 120 --terrain terrain.txt`)
 passes with 4 workers.
