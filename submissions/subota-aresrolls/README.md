@@ -394,18 +394,18 @@ would own. *Standing* is the crowd spread over a disc of radius 300, which gives
 count the server reports at 26,000 players between migrations (7.5 million per tick over all
 workers). *Converging* packs the crowd into radius 210 while a third to all of it is still
 walking in, which gives the record count of the busiest five seconds of a migration (13.6
-million). Times are milliseconds per tick for one worker, median of nine runs with the
-fastest and slowest in brackets; "select" is choosing the records and the `INFO` and `LEAVE`
-lists, "select and copy" adds copying the records out.
+million). Times are milliseconds per tick for one worker, median of fifteen runs with the
+fastest in brackets; "select" is choosing the records and the `INFO` and `LEAVE` lists,
+"select and copy" adds copying the records out.
 
 | Crowd | Kernel | select | select and copy | records | `INFO` + `LEAVE` |
 |---|---|---|---|---|---|
-| standing | scalar | 2.11 (1.92 to 2.37) | 4.13 (3.70 to 4.34) | 939,319 | 1,770 |
-| standing | AVX2 | 1.68 (1.65 to 2.17) | 3.61 (3.44 to 4.67) | 939,319 | 1,770 |
-| standing | AVX-512 | 1.64 (1.58 to 2.10) | 3.51 (3.41 to 4.32) | 939,319 | 1,770 |
-| converging | scalar | 5.23 (5.13 to 5.42) | 8.36 (8.24 to 8.98) | 1,703,150 | 106,350 |
-| converging | AVX2 | 2.81 (2.78 to 3.07) | 6.02 (5.91 to 6.95) | 1,703,150 | 106,350 |
-| converging | AVX-512 | 2.74 (2.70 to 2.98) | 6.02 (5.72 to 6.77) | 1,703,150 | 106,350 |
+| standing | scalar | 2.01 (1.92) | 4.24 (3.97) | 939,319 | 1,770 |
+| standing | AVX2 | 1.71 (1.67) | 3.91 (3.66) | 939,319 | 1,770 |
+| standing | AVX-512 | 1.73 (1.58) | 4.02 (3.67) | 939,319 | 1,770 |
+| converging | scalar | 5.38 (5.16) | 9.36 (8.72) | 1,701,967 | 108,629 |
+| converging | AVX2 | 3.00 (2.80) | 7.21 (6.26) | 1,701,967 | 108,629 |
+| converging | AVX-512 | 2.91 (2.74) | 7.01 (6.16) | 1,701,967 | 108,629 |
 
 Before the kernels were added, the scalar selection of the converging crowd split into about
 3.0 ms for finding who entered and left among the rows near the edge (the scalar code counts
@@ -413,8 +413,8 @@ the changes in a stretch and, if there are any, walks the stretch a second time)
 testing and copying the rows of the edge cells, and 0.5 ms for the geometry, the runs and
 everything else; for the standing crowd the same three parts were 0.5, 1.0 and 0.5 ms. These
 were measured by building the benchmark with one part or the other turned off. The vector
-kernels halve the selection of a converging crowd and take a fifth off a standing one; the
-copy that follows is limited by memory and is unchanged. In a live run on this VM (2,000
+kernels nearly halve the selection of a converging crowd and take about a sixth off a
+standing one; the copy that follows is limited by memory and is unchanged. In a live run on this VM (2,000
 players on one worker, where a crowd is a tenth as dense) the build phase did not change
 measurably: 3.2 ms per tick with either build, run side by side.
 

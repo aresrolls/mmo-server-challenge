@@ -187,6 +187,7 @@ fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
     index.epoch = -1;
     index.previous_count = 0;
     index.departed_count = 0;
+    for &id in index.history_ids { id = vis::NO_ID; }
     bench.scattered.clear();
     for mover in bench.movers { if serves(mover.id) { bench.scattered.push(mover.id); } }
     var build_ns = 0;
