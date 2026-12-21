@@ -164,6 +164,55 @@ that cannot be read prints as `?` at startup and as 0 in the reports.
 The barrier spins briefly and then sleeps on a futex. A worker that fails to publish for two
 seconds is marked absent so that the others keep running.
 
+**Memory.** Goose has no heap, `malloc` or `free`: every value is owned by a local or a
+global, lives on the native stack or on a data stack the compiler assigns to it, and is
+released when its owner's scope ends. The server relies on these parts of that model:
+
+- *Root structs.* A worker's state is five `root struct` locals of its `thread_fn`
+  (`World`, `transport::Transport`, `vis::Index`, `vis::Selection`, `game::State`), passed
+  down by reference in a `Ctx`. Each field has storage of its own, so a field can grow
+  without moving any other field. Workers never return, so nothing here is ever freed.
+  `goose --stacks` reports one data stack for `worker::tick` and everything it calls, which
+  holds the text of the 5-second report; whatever else a tick stores goes into those
+  fields or onto the native stack.
+- *Fixed-size arrays*, `T[N]`, for every table and buffer whose size is a constant: the
+  index's rows, coordinates, cell starts and five ticks of history, the receive, send and
+  frame buffers, the outgoing bus and incoming board buffers, and the transport's address
+  table. Nothing can push to, resize or replace them, so no code can allocate in them after
+  start-up, and an index the compiler can bound against `N` costs no check.
+- *Limited arrays*, `T[..N]`, for the bounded lists that are emptied and refilled every
+  tick or every viewer: the selection's runs and its `INFO` and `LEAVE` ids, the index's
+  newborn and departed rows, the rows a worker publishes, each socket's queue of `sendmmsg`
+  entries, and the bytes of a held out-of-order message. The length is stored with the
+  elements, `push` aborts rather than write past `N`, and `clear` is one store.
+- *Grow-only arrays*, `T[>..]`, for what grows with the number of players: players,
+  sessions, outboxes and reliable-lane chunks. Growth bumps the array's own data stack and
+  never moves an element, so a reference such as `let s .= t.sessions[slot]` stays valid
+  while the same function grows `t.chunks`. They never shrink here: a closed session's slot,
+  with its player and outbox, and a released chunk go on free lists and are reused.
+- *Packed layout.* `board::Row` is 13 packed bytes, the layout of a `STATE` record, and
+  `bytes_of(index.rows)` is a read-only byte view of the sorted rows, so a run of rows is
+  copied into a datagram as it is.
+- *Bounds checks.* Every index and slice is checked unless the compiler proves it in range.
+  The scalar distance loops (`count_changed`, `keep_inside`) and the train copies
+  (`train_rows`, `train_end`) are `checkfree fn`s: a check left in them is a compile error,
+  and an `assert` of the lengths outside the copy or the loop is what lets the compiler
+  remove the rest.
+- *Threads.* A `thread_fn` shares no memory. The settings and the terrain are globals that
+  `main` fills before it spawns the workers, and each worker gets its own copy at
+  `thread_spawn`. The start-up handshake is two flat message types on the typed queues. The
+  compiler rejects any reference, slice or root struct that would cross.
+
+What the language does not do here: it has no destructors, and `defer` only acts at the end
+of a scope, which a session outlives, so tearing down a session (`transport::close`,
+`worker::leave` and the directory entry) is ordinary code that must be reached on every
+path, as in C. Threads cannot share memory and a typed queue has neither broadcast nor
+addressing (any worker may take a message of a type), so the board, the bus and the
+directory, which every worker reads every tick, are C in `shim.c` and get none of the checks
+above; sockets and the tick clock are there as well, since Goose's library has no
+networking. The buffers are allocated once at start-up, as they would be in C or Rust, so
+none of this makes the server faster than the same design in those languages.
+
 **Visibility tiers.** The index sorts all rows by grid cell (32-unit cells), so the players
 around a viewer are a few contiguous runs of rows. Each tick a viewer is sent every player
 within 50 units. Every fourth tick, staggered per viewer, it gets a *survey*: every player
