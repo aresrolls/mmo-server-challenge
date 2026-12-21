@@ -109,7 +109,7 @@ root struct World {
     spot: rules::Hotspot = rules::Hotspot { generator: rules::SplitMix { 0 }, period: 0, x: 0.0, y: 0.0 },
     phase_ns: i64[PHASE_COUNT] = [0; PHASE_COUNT],
     players: Player[>..] = [],
-    mine: board::Row[>..] = [],
+    mine: board::Row[..transport::SESSION_CAPACITY] = [],
     everyone: board::Row[vis::ROW_CAPACITY] = [board::Row { 0, 0.0, 0.0, 0 }; vis::ROW_CAPACITY],
     bus_out: u8[shim::BUS_BYTES_PER_WORKER] = [0; shim::BUS_BYTES_PER_WORKER],
     bus_in: u8[>..] = [],
@@ -137,7 +137,6 @@ fn prepare(w: World&, index: i64) {
     w.slot_room = min(share, transport::SESSION_CAPACITY);
     w.generator = rules::worker_generator(random_seed(), index as u64);
     w.spot = rules::hotspot_start(settings.seed, terrain);
-    w.mine.resize(w.slot_room, board::Row { 0, 0.0, 0.0, 0 });
     w.bus_in.resize(w.workers * shim::BUS_BYTES_PER_WORKER, 0);
 }
 
@@ -360,15 +359,14 @@ fn advance(c: Ctx) {
 
 fn publish(c: Ctx, tick: i64) {
     let w .= c.world;
-    var count = 0;
+    w.mine.clear();
     for &p in w.players {
         guard p.joined else { continue; }
-        w.mine[count] = board::Row { p.id, p.x, p.y, p.flags };
-        count += 1;
+        w.mine.push(board::Row { p.id, p.x, p.y, p.flags });
     }
     let events = game::publish(c, w.bus_out);
     shim::bus_publish(w.worker, tick, w.bus_out[..events]);
-    shim::board_publish(w.worker, tick, w.mine[..count]);
+    shim::board_publish(w.worker, tick, w.mine);
 }
 
 fn collect(c: Ctx, tick: i64) -> i64 {
