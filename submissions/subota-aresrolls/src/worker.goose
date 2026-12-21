@@ -107,18 +107,17 @@ root struct World {
     usage: shim::Usage = shim::Usage { 0, 0, 0, 0, 0 },
     generator: rules::SplitMix = rules::SplitMix { 0 },
     spot: rules::Hotspot = rules::Hotspot { generator: rules::SplitMix { 0 }, period: 0, x: 0.0, y: 0.0 },
-    message_counts: i64[SOCKET_COUNT] = [0; SOCKET_COUNT],
     phase_ns: i64[PHASE_COUNT] = [0; PHASE_COUNT],
     players: Player[>..] = [],
     mine: board::Row[>..] = [],
-    everyone: board::Row[>..] = [],
-    bus_out: u8[>..] = [],
+    everyone: board::Row[vis::ROW_CAPACITY] = [board::Row { 0, 0.0, 0.0, 0 }; vis::ROW_CAPACITY],
+    bus_out: u8[shim::BUS_BYTES_PER_WORKER] = [0; shim::BUS_BYTES_PER_WORKER],
     bus_in: u8[>..] = [],
-    received: u8[>..] = [],
-    received_meta: shim::RecvMeta[>..] = [],
-    out: u8[>..] = [],
-    messages: shim::SendMsg[>..] = [],
-    frames: u8[>..] = [],
+    received: u8[RECV_BATCH * shim::RECV_SLOT_BYTES] = [0; RECV_BATCH * shim::RECV_SLOT_BYTES],
+    received_meta: shim::RecvMeta[RECV_BATCH] = [shim::RecvMeta { 0, 0, 0 }; RECV_BATCH],
+    out: u8[OUT_BYTES] = [0; OUT_BYTES],
+    outgoing: shim::SendMsg[..MESSAGE_ROOM][SOCKET_COUNT] = [[]; SOCKET_COUNT],
+    frames: u8[FRAMES_BYTES] = [0; FRAMES_BYTES],
 }
 
 struct Ctx {
@@ -139,14 +138,7 @@ fn prepare(w: World&, index: i64) {
     w.generator = rules::worker_generator(random_seed(), index as u64);
     w.spot = rules::hotspot_start(settings.seed, terrain);
     w.mine.resize(w.slot_room, board::Row { 0, 0.0, 0.0, 0 });
-    w.everyone.resize(vis::ROW_CAPACITY, board::Row { 0, 0.0, 0.0, 0 });
     w.bus_in.resize(w.workers * shim::BUS_BYTES_PER_WORKER, 0);
-    w.received.resize(RECV_BATCH * shim::RECV_SLOT_BYTES, 0);
-    w.received_meta.resize(RECV_BATCH, shim::RecvMeta { 0, 0, 0 });
-    w.out.resize(OUT_BYTES, 0);
-    w.messages.resize(SOCKET_COUNT * MESSAGE_ROOM, shim::SendMsg { 0, 0, 0, 0, 0 });
-    w.bus_out.resize(shim::BUS_BYTES_PER_WORKER, 0);
-    w.frames.resize(FRAMES_BYTES, 0);
 }
 
 inline fn lap(w: World&, phase: i64) {
@@ -159,11 +151,10 @@ fn flush(w: World&) {
     guard w.out_used > 0 else { return; }
     let began = shim::clock_now_ns();
     for place in w.sockets {
-        let count = w.message_counts[place];
-        guard count > 0 else { continue; }
-        let first = place * MESSAGE_ROOM;
-        shim::net_send(w.worker + place * w.workers, w.out, w.messages[first..first + count]);
-        w.message_counts[place] = 0;
+        let queued .= w.outgoing[place];
+        guard queued.len > 0 else { continue; }
+        shim::net_send(w.worker + place * w.workers, w.out, queued);
+        queued.clear();
     }
     w.bytes_built += w.out_used;
     w.out_used = 0;
@@ -173,13 +164,11 @@ fn flush(w: World&) {
 }
 
 inline fn post(w: World&, place: i64, address: u32, port: u16, segment: i64, from: i64, size: i64) {
-    let at = place * MESSAGE_ROOM + w.message_counts[place];
-    w.messages[at] = shim::SendMsg { addr: address, port: port, seg: segment as! u16, off: from as! u32, len: size as! u32 };
-    w.message_counts[place] += 1;
+    w.outgoing[place].push(shim::SendMsg { addr: address, port: port, seg: segment as! u16, off: from as! u32, len: size as! u32 });
 }
 
 fn post_datagram(w: World&, place: i64, address: u32, port: u16, datagram: const u8[:]) {
-    if w.out_used + datagram.len > OUT_BYTES || w.message_counts[place] == MESSAGE_ROOM { flush(w); }
+    if w.out_used + datagram.len > OUT_BYTES || w.outgoing[place].len == MESSAGE_ROOM { flush(w); }
     let from = w.out_used;
     w.out[from..from + datagram.len].move_from(datagram);
     w.out_used = from + datagram.len;
@@ -421,7 +410,7 @@ fn serve(c: Ctx, position: i64, slot: i64) {
     var tick_end: u8[wire::TICK_END_FRAME_SIZE] = [0; wire::TICK_END_FRAME_SIZE];
     wire::write_tick_end(tick_end, 0, w.tick, p.move_seq, p.x, p.y, p.flags, p.layer);
     let place: i64 = p.socket;
-    if w.message_counts[place] + TRAIN_MESSAGES_MAX > MESSAGE_ROOM { flush(w); }
+    if w.outgoing[place].len + TRAIN_MESSAGES_MAX > MESSAGE_ROOM { flush(w); }
     var train = transport::train_begin(c.net, slot, w.tick, s.record_total, tick_end.len, w.out, w.out_used);
     if !train.fits {
         flush(w);
