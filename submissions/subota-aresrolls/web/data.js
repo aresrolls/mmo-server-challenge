@@ -95,8 +95,10 @@
     freshRange: 200,
     staleRange: 1400,
     payoutStep: 20,
-    keepStep: 15,
+    keepStep: 24,
+    keepOutside: 70,
     topTier: 3,
+    zoneTier: 5,
     degradedTier: 2
   };
 
@@ -108,8 +110,29 @@
     return 100 - Math.floor(rangeSpan(d) / rules.payoutStep);
   }
 
-  function keepAt(d) {
-    return 100 - Math.floor(rangeSpan(d) / rules.keepStep);
+  function squared(dx, dy) {
+    const x = Math.fround(dx);
+    const y = Math.fround(dy);
+    return Math.fround(Math.fround(x * x) + Math.fround(y * y));
+  }
+
+  function inZone(dx, dy) {
+    const r = Math.fround(rules.radius);
+    return squared(dx, dy) <= Math.fround(r * r);
+  }
+
+  function rangeTo(dx, dy) {
+    return Math.floor(Math.fround(Math.sqrt(squared(dx, dy))));
+  }
+
+  function keepAt(d, inside) {
+    return inside ? 100 : rules.keepOutside - Math.floor(rangeSpan(d) / rules.keepStep);
+  }
+
+  function yieldAt(dx, dy) {
+    const d = rangeTo(dx, dy);
+    const inside = inZone(dx, dy);
+    return { inside, pay: payoutAt(d), keep: keepAt(d, inside) };
   }
 
   function popcount(v) {
@@ -144,5 +167,5 @@
   }
 
   window.Subota = window.Subota || {};
-  window.Subota.data = { brigades, tiers, specimens, tierBase, total, titles, gear, notices, mutants, sites, rules, payoutAt, keepAt, popcount, titleFor, nextTitle, bookIndex, specimenName };
+  window.Subota.data = { brigades, tiers, specimens, tierBase, total, titles, gear, notices, mutants, sites, rules, payoutAt, keepAt, inZone, rangeTo, yieldAt, popcount, titleFor, nextTitle, bookIndex, specimenName };
 })();

@@ -23,20 +23,24 @@ to leave before the dosimeter starts singing.
   the sample was taken. Inside its radius a sample pays in full. From there the pay drops by
   one point for every 20 units, down to 40% at 1,400 units and beyond. The three best tiers
   (100 stamps and up, one sample in twenty, five sixths of all the stamps) are fragile as
-  well: inside the radius they always survive, further out the chance drops by one point for
-  every 15 units, down to one in five at 1,400 units. A find that does not survive is paid as
-  a tier-2 sample (25 stamps, times the distance percentage), stays out of the specimen book
-  and is not announced. The client shows both percentages for where you stand. A student
-  who follows the mutant and collects all the way brings in about 430 stamps in a typical
-  round and about 900 on average; one who never comes nearer than 2,400 units about 160 and
-  300, with a third as many surviving top finds.
+  well, and for them the edge of the radius is a step. Inside the radius, exactly where the
+  dose rises, they always survive. One step outside only 70% do, and from there the chance
+  drops by one point for every 24 units, down to one in five at 1,400 units. The rarest tier
+  of all, the 10,000-stamp find, survives only inside the radius: outside it is always lost.
+  A find that does not survive is paid as a tier-2 sample (25 stamps, times the distance
+  percentage), stays out of the specimen book and is not announced. The client shows both
+  percentages for where you stand and says so on the radio when you step out of the ring. A
+  student who follows the mutant and collects all the way brings in about 400 stamps in a
+  typical round and close to 1,000 on average. One who stops just outside the ring to stay
+  clean gets about 350 and 570, and one who never comes nearer than 2,400 units about 160
+  and 200, with less than a third as many surviving top finds.
 - **Radiation dose** runs from 0 to 100%. It rises while you stand in the mutant's radius and
   drains a third as fast once you leave, so it builds up from one sighting to the next. Your
   character glows brighter at 25%, 50% and 80%, and everybody nearby can see it.
 - **Sickness.** Stay at 80% or more for fifteen seconds in a row and you fall sick. Nothing
   about it is random. A sick student still walks and collects exactly as before, but the
   canteen pays only half the stamps per sample for as long as the sickness lasts. There are
-  two ways out. Treatment (150 stamps, a third of a follower's typical round) works at once,
+  two ways out. Treatment (150 stamps, over a third of a follower's typical round) works at once,
   wherever you stand, and brings the dose back to 20%. Or keep away from the mutant: a sick
   body sheds the dose three times as fast, and the sickness
   passes by itself when the dose has drained below 25% and the glow is gone. From a full dose
@@ -46,9 +50,10 @@ to leave before the dosimeter starts singing.
   fourth round, and after a treatment it takes three more.
 - **Canteen gear.** Three tiers, bought in order for 1,000, 4,000 and 15,000 stamps and kept
   for the session. A student who follows the mutant typically affords the first in round 2
-  or 3, the second around round 7 and the third between rounds 20 and 25; one who keeps far
-  away needs round 6 for the first, round 23 for the second, and rarely sees the third. A
-  10,000-stamp find skips most of a tier but never the ladder.
+  or 3, the second around round 8 and the third between rounds 20 and 25; one who stays just
+  outside the ring keeps pace for the first two and then waits past round 30 for the third;
+  one who keeps far away needs round 6 for the first, about round 27 for the second, and
+  does not see the third. A 10,000-stamp find skips most of a tier but never the ladder.
   Each slows the dose (5, 4 and 3 points per tick instead of 6), which puts off the sickness
   of a student who never misses a sighting to about the fifth, the sixth and the eleventh
   round, and changes how you look to others.
@@ -284,11 +289,16 @@ these disconnects the client or answers with a `NOTICE`.
 - Every sample has a range: the distance from the player to the mutant when the `USE` is
   applied, computed in `f32` from the positions in `TICK_END` and `HOTSPOT` and rounded down
   to a whole unit. With `span = clamp(range, 200, 1400) - 200`, the payout percentage is
-  `100 - span / 20` and the keep percentage is `100 - span / 15` (integer division), so 100
-  and 100 up to range 219 and 214, and 40 and 20 from range 1400.
-- A sample of tier 3, 4 or 5 is kept when `luck < keep percentage`, where `luck` is
-  `((draw & 0xFFFFFFFF) * 100) >> 32` and `draw` is the same 64-bit draw whose high part
-  picks the specimen. Tiers 0 to 2 are always kept. A sample that is not kept is degraded:
+  `100 - span / 20` (integer division), so 100 up to range 219 and 40 from range 1400.
+- The player is inside when `dx * dx + dy * dy <= 200 * 200` in `f32` at that moment: the
+  same test, on the same positions, that makes the dose rise in a tick. So the distance 200
+  itself is inside, and a range of 200 can be either side. The keep percentage is 100 inside
+  and `70 - span / 24` outside (integer division): 70 up to range 223, then one point less
+  every 24 units, 20 from range 1400.
+- A sample of tier 3 or 4 is kept when the player is inside or `luck < keep percentage`,
+  where `luck` is `((draw & 0xFFFFFFFF) * 100) >> 32` and `draw` is the same 64-bit draw
+  whose high part picks the specimen. A sample of tier 5 is kept only when the player is
+  inside. Tiers 0 to 2 are always kept. A sample that is not kept is degraded:
   it is paid as tier 2, sets no book bit, is not announced, and its `SAMPLE` has bit 7 of
   `tier` set. The specimen byte still names what was found.
 - The value of a sample is `max((reward * payout percentage + 50) / 100, 1)`, with the

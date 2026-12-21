@@ -186,13 +186,13 @@ fn test_recovery() {
     var patient = play::enroll(0);
     stand(patient, true, 1633);
     patient.wallet = 60;
-    let before, halved, first_kept = play::collect(patient, 3, 0, 0);
+    let before, halved, first_kept = play::collect(patient, 3, 0, true, 0);
     check(halved == 50, "sick pay is halved");
     stand(patient, false, 1216);
-    let waiting, still_halved, second_kept = play::collect(patient, 3, 0, 0);
+    let waiting, still_halved, second_kept = play::collect(patient, 3, 0, true, 0);
     check(patient.sick && still_halved == 50, "pay stays halved until the sickness passes");
     stand(patient, false, 1);
-    let after, full, third_kept = play::collect(patient, 3, 0, 0);
+    let after, full, third_kept = play::collect(patient, 3, 0, true, 0);
     check(!patient.sick && full == 100 && patient.wallet == 260, "pay is whole again after recovering without treatment, and the wallet was never charged");
 
     var buyer = play::enroll(0);
@@ -401,34 +401,64 @@ fn test_wallet() {
     check(play::wallet_gain(1, true) == 1 && play::wallet_gain(5, true) == 3 && play::wallet_gain(25, true) == 13 &&
           play::wallet_gain(100, true) == 50 && play::wallet_gain(1000, true) == 500 && play::wallet_gain(10000, true) == 5000, "sick gain is (reward + 1) / 2");
     var s = play::enroll(5);
-    let specimen, gained, kept = play::collect(s, 2, 0, 0);
+    let specimen, gained, kept = play::collect(s, 2, 0, true, 0);
     check(specimen == 0 && gained == 25 && s.wallet == 25 && s.round_score == 25 && s.book == 1 << 14, "healthy tier 2 sample");
     s.sick = true;
-    let second, halved, also_kept = play::collect(s, 1, 0, 0xFFFFFFFFFFFFFFFF);
+    let second, halved, also_kept = play::collect(s, 1, 0, true, 0xFFFFFFFFFFFFFFFF);
     check(second == 5 && halved == 3 && s.wallet == 28 && s.round_score == 30, "sick sample halves the wallet gain, not the round score");
     check(s.book == (1 << 14) | (1 << 13), "book keeps both specimens");
-    play::collect(s, 2, 0, 0);
+    play::collect(s, 2, 0, true, 0);
     check(s.book == (1 << 14) | (1 << 13) && s.wallet == 41, "a repeated specimen sets no new bit");
 }
 
 fn test_distance() {
     check(play::TOP_TIER == 3 && play::DEGRADED_TIER == 2 && play::FRESH_RANGE == 200 && play::STALE_RANGE == 1400 &&
-          play::PAYOUT_FLOOR == 40 && play::KEEP_FLOOR == 20 && play::SAMPLE_DEGRADED == 0x80, "distance rule constants");
+          play::PAYOUT_FLOOR == 40 && play::KEEP_OUTSIDE == 70 && play::KEEP_FLOOR == 20 && play::ZONE_TIER == 5 && play::SAMPLE_DEGRADED == 0x80, "distance rule constants");
     check(play::FRESH_RANGE == play::MUTANT_RADIUS as! i64, "samples are fresh exactly inside the mutant radius");
     check(play::range_to(0.0, 0.0, 300.0, 400.0) == 500 && play::range_to(9500.0, 500.0, 9500.0, 500.0) == 0 &&
           play::range_to(100.0, 100.0, 100.0, 299.9) == 199 && play::range_to(100.0, 100.0, 100.0, 300.0) == 200, "range is the distance in whole units, rounded down");
     check(play::payout_percent(0) == 100 && play::payout_percent(200) == 100 && play::payout_percent(219) == 100 && play::payout_percent(220) == 99 &&
           play::payout_percent(800) == 70 && play::payout_percent(1399) == 41 && play::payout_percent(1400) == 40 && play::payout_percent(14000) == 40,
           "payout is 100 percent inside the radius and loses a point every 20 units down to 40 at 1400");
-    check(play::keep_percent(0) == 100 && play::keep_percent(200) == 100 && play::keep_percent(214) == 100 && play::keep_percent(215) == 99 &&
-          play::keep_percent(800) == 60 && play::keep_percent(1399) == 21 && play::keep_percent(1400) == 20 && play::keep_percent(14000) == 20,
-          "keep chance is 100 percent inside the radius and loses a point every 15 units down to 20 at 1400");
-    check(play::payout_percent(1400) == play::PAYOUT_FLOOR && play::keep_percent(1400) == play::KEEP_FLOOR, "both floors are reached at the same range");
+    check(play::keep_percent(0, true) == 100 && play::keep_percent(199, true) == 100 && play::keep_percent(200, true) == 100, "keep chance is 100 percent inside the radius");
+    check(play::keep_percent(200, false) == 70 && play::keep_percent(223, false) == 70 && play::keep_percent(224, false) == 69 && play::keep_percent(230, false) == 69 &&
+          play::keep_percent(800, false) == 45 && play::keep_percent(1399, false) == 21 && play::keep_percent(1400, false) == 20 && play::keep_percent(14000, false) == 20,
+          "outside the radius the keep chance starts at 70 percent and loses a point every 24 units down to 20 at 1400");
+    check(play::KEEP_OUTSIDE - (play::STALE_RANGE - play::FRESH_RANGE) / play::KEEP_STEP == play::KEEP_FLOOR && (play::STALE_RANGE - play::FRESH_RANGE) % play::KEEP_STEP == 0,
+          "the slope outside runs from 70 at the ring to exactly 20 at 1400");
+    check(play::payout_percent(1400) == play::PAYOUT_FLOOR && play::keep_percent(1400, false) == play::KEEP_FLOOR, "both floors are reached at the same range");
     var falling = true;
     for range in 1..3000 {
-        if play::payout_percent(range) > play::payout_percent(range - 1) || play::keep_percent(range) > play::keep_percent(range - 1) { falling = false; }
+        if play::payout_percent(range) > play::payout_percent(range - 1) || play::keep_percent(range, false) > play::keep_percent(range - 1, false) ||
+           play::keep_percent(range, false) > play::keep_percent(range, true) { falling = false; }
     }
-    check(falling, "neither percentage ever rises with range");
+    check(falling, "neither percentage ever rises with range, and outside is never better than inside");
+    let ring_at = play::in_radius(100.0, 100.0, 300.0, 100.0, play::MUTANT_RADIUS);
+    let ring_in = play::in_radius(100.0, 100.0, 299.9, 100.0, play::MUTANT_RADIUS);
+    let ring_step = play::in_radius(100.0, 100.0, 300.00003, 100.0, play::MUTANT_RADIUS);
+    let ring_out = play::in_radius(100.0, 100.0, 300.5, 100.0, play::MUTANT_RADIUS);
+    check(ring_at && play::keep_percent(play::range_to(100.0, 100.0, 300.0, 100.0), ring_at) == 100 && play::payout_percent(play::range_to(100.0, 100.0, 300.0, 100.0)) == 100,
+          "exactly on the ring is inside: the dose rises and every top find is kept");
+    check(ring_in && play::range_to(100.0, 100.0, 299.9, 100.0) == 199 && play::keep_percent(199, ring_in) == 100, "just inside the ring every top find is kept");
+    check(!ring_step && play::range_to(100.0, 100.0, 300.00003, 100.0) == 200 && play::keep_percent(200, ring_step) == 70 && play::payout_percent(200) == 100,
+          "one float step outside the ring the dose stops and the keep chance is 70 percent at full pay");
+    check(!ring_out && play::range_to(100.0, 100.0, 300.5, 100.0) == 200 && play::keep_percent(200, ring_out) == 70, "half a unit outside the ring the keep chance is 70 percent");
+    var same_test = true;
+    var walker = rules::SplitMix { 4242 };
+    var inside_count = 0;
+    for draw in 50000 {
+        let x = 1100.0 + (mul_hi(rules::next_u64(walker), 5000) as f32) * 0.02;
+        let y = 1100.0 + (mul_hi(rules::next_u64(walker), 5000) as f32) * 0.02;
+        let inside = play::in_radius(x, y, 1000.0, 1000.0, play::MUTANT_RADIUS);
+        let range = play::range_to(x, y, 1000.0, 1000.0);
+        var probe = play::enroll(0);
+        play::expose(probe, inside);
+        let dosed = probe.dose > 0;
+        if inside { inside_count += 1; }
+        if dosed != (play::keep_percent(range, inside) == 100) || dosed != play::keeps(5, range, inside, 0) || (inside && range > 200) || (!inside && range < 200) { same_test = false; }
+    }
+    check(same_test && inside_count > 10000 && inside_count < 40000,
+          str("over 50000 positions around the ring, ", inside_count, " of them inside, a player takes dose exactly when top finds are safe and a tier 5 find can be kept"));
     check(play::field_value(1, 100) == 1 && play::field_value(5, 100) == 5 && play::field_value(25, 100) == 25 && play::field_value(100, 100) == 100 &&
           play::field_value(1000, 100) == 1000 && play::field_value(10000, 100) == 10000, "full value at 100 percent");
     check(play::field_value(1, 40) == 1 && play::field_value(5, 40) == 2 && play::field_value(25, 40) == 10 && play::field_value(100, 40) == 40 &&
@@ -438,26 +468,31 @@ fn test_distance() {
     check(play::luck_of(0) == 0 && play::luck_of(0xFFFFFFFFFFFFFFFF) == 99 && play::luck_of(0xFFFFFFFF00000000) == 0 && play::luck_of(0x80000000) == 50, "luck is 0..99 from the low half of the draw");
     var ordinary_kept = true;
     for tier: u16 in 0..3 {
-        if !play::keeps(tier, 5000, 0xFFFFFFFFFFFFFFFF) { ordinary_kept = false; }
+        if !play::keeps(tier, 5000, false, 0xFFFFFFFFFFFFFFFF) { ordinary_kept = false; }
     }
     check(ordinary_kept, "tiers 0 to 2 are never degraded");
     var near_kept = true;
     var generator = rules::SplitMix { 2024 };
     for draw in 20000 {
-        if !play::keeps(3 + (draw % 3) as! u16, draw % 201, rules::next_u64(generator)) { near_kept = false; }
+        if !play::keeps(3 + (draw % 3) as! u16, draw % 201, true, rules::next_u64(generator)) { near_kept = false; }
     }
     check(near_kept, "inside the radius every top find is kept, over 20000 draws");
     let ranges: i64[5] = [230, 500, 800, 1100, 4000];
-    let expected: i64[5] = [98, 80, 60, 40, 20];
+    let expected: i64[5] = [69, 58, 45, 33, 20];
     for at in 5 {
         var counter = rules::SplitMix { 77 + at as u64 };
         var kept = 0;
+        var kept_lower = 0;
+        var kept_highest = 0;
         for draw in 100000 {
-            if play::keeps(4, ranges[at], rules::next_u64(counter)) { kept += 1; }
+            let value = rules::next_u64(counter);
+            if play::keeps(4, ranges[at], false, value) { kept += 1; }
+            if play::keeps(3, ranges[at], false, value) { kept_lower += 1; }
+            if play::keeps(5, ranges[at], false, value) { kept_highest += 1; }
         }
         let wanted = expected[at] * 1000;
-        check(play::keep_percent(ranges[at]) == expected[at] as! u64 && kept > wanted - 800 && kept < wanted + 800,
-              str("at range ", ranges[at], " a top find is kept ", kept, " times in 100000, expected ", wanted, " within 800"));
+        check(play::keep_percent(ranges[at], false) == expected[at] as! u64 && kept > wanted - 800 && kept < wanted + 800 && kept_lower == kept && kept_highest == 0,
+              str("outside at range ", ranges[at], " a tier 3 or 4 find is kept ", kept, " times in 100000, expected ", wanted, " within 800, and a tier 5 find ", kept_highest, " times"));
     }
     var tiers_apart = rules::SplitMix { 31 };
     var by_specimen: i64[4] = [0; 4];
@@ -466,43 +501,67 @@ fn test_distance() {
         let value = rules::next_u64(tiers_apart);
         let specimen = play::specimen_of(3, value);
         by_specimen[specimen & 3] += 1;
-        if play::keeps(3, 800, value) { kept_by_specimen[specimen & 3] += 1; }
+        if play::keeps(3, 800, false, value) { kept_by_specimen[specimen & 3] += 1; }
     }
     var independent = true;
     for specimen in 4 {
         let share = kept_by_specimen[specimen] * 1000 / by_specimen[specimen];
-        if share < 580 || share > 620 { independent = false; }
+        if share < 430 || share > 470 { independent = false; }
     }
     check(independent, "the keep roll does not depend on which specimen was drawn");
 
     var near = play::enroll(0);
-    let near_specimen, near_gained, near_keeps = play::collect(near, 5, 150, 0xFFFFFFFFFFFFFFFF);
+    let near_specimen, near_gained, near_keeps = play::collect(near, 5, 150, true, 0xFFFFFFFFFFFFFFFF);
     check(near_keeps && near_specimen == 1 && near_gained == 10000 && near.wallet == 10000 && near.round_score == 10000 && near.book == 1 << 27,
           "a tier 5 find inside the radius pays in full and enters the book whatever the draw");
     var far = play::enroll(0);
-    let far_specimen, far_gained, far_keeps = play::collect(far, 5, 3000, 0xFFFFFFFFFFFFFFFF);
+    let far_specimen, far_gained, far_keeps = play::collect(far, 5, 3000, false, 0xFFFFFFFFFFFFFFFF);
     check(!far_keeps && far_specimen == 1 && far_gained == 10 && far.wallet == 10 && far.round_score == 10 && far.book == 0,
           "a degraded tier 5 find far away pays 40 percent of a tier 2 sample and stays out of the book");
-    let lucky_specimen, lucky_gained, lucky_keeps = play::collect(far, 4, 3000, 0);
+    let lucky_specimen, lucky_gained, lucky_keeps = play::collect(far, 4, 3000, false, 0);
     check(lucky_keeps && lucky_gained == 400 && far.wallet == 410 && far.round_score == 410 && far.book == 1 << 23,
           "a kept tier 4 find far away pays 40 percent of 1000 and enters the book");
+    var rim = play::enroll(0);
+    let rim_specimen, rim_gained, rim_keeps = play::collect(rim, 5, 200, true, 0xFFFFFFFFFFFFFFFF);
+    check(rim_keeps && rim_gained == 10000 && rim.book == 1 << 27, "a tier 5 find exactly on the ring is kept whatever the draw");
+    var beyond = play::enroll(0);
+    let beyond_specimen, beyond_gained, beyond_keeps = play::collect(beyond, 5, 200, false, 0);
+    check(!beyond_keeps && beyond_specimen == 0 && beyond_gained == 25 && beyond.wallet == 25 && beyond.round_score == 25 && beyond.book == 0,
+          "a tier 5 find just outside the ring degrades even on the luckiest draw: a tier 2 sample at full pay, out of the book");
+    let unlucky_specimen, unlucky_gained, unlucky_keeps = play::collect(beyond, 5, 3000, false, 0);
+    check(!unlucky_keeps && unlucky_gained == 10 && beyond.book == 0, "and far away on the luckiest draw as well");
+    let close_specimen, close_gained, close_keeps = play::collect(beyond, 4, 200, false, 0xB3333333);
+    check(close_keeps && close_gained == 1000 && beyond.book == 1 << 23, "just outside the ring a tier 4 find is kept on luck 69 and pays in full");
+    let lost_specimen, lost_gained, lost_keeps = play::collect(beyond, 4, 200, false, 0xB3333334);
+    check(!lost_keeps && lost_gained == 25 && beyond.wallet == 1060, "and degraded on luck 70");
+    let safe_specimen, safe_gained, safe_keeps = play::collect(beyond, 4, 200, true, 0xFFFFFFFFFFFFFFFF);
+    check(safe_keeps && safe_gained == 1000, "the same range inside the ring keeps it on luck 99");
+    var highest_lost = true;
+    var highest_kept = true;
+    var seeker = rules::SplitMix { 555 };
+    for draw in 100000 {
+        let value = rules::next_u64(seeker);
+        if play::keeps(5, 200 + draw % 3000, false, value) { highest_lost = false; }
+        if !play::keeps(5, draw % 201, true, value) { highest_kept = false; }
+    }
+    check(highest_lost && highest_kept, "over 100000 draws a tier 5 find is never kept outside the radius and always kept inside");
     var middle = play::enroll(0);
-    let mid_specimen, mid_gained, mid_keeps = play::collect(middle, 3, 800, 0x99999999);
-    check(mid_keeps && mid_gained == 70 && middle.book == 1 << 19, "at range 800 a tier 3 find is kept on luck 59 and pays 70");
-    let edge_specimen, edge_gained, edge_keeps = play::collect(middle, 3, 800, 0x9999999A);
-    check(!edge_keeps && edge_gained == 18 && middle.wallet == 88 && middle.round_score == 88, "and degraded on luck 60, paying 70 percent of 25 rounded half up");
-    let common_specimen, common_gained, common_keeps = play::collect(middle, 1, 800, 0xFFFFFFFFFFFFFFFF);
+    let mid_specimen, mid_gained, mid_keeps = play::collect(middle, 3, 800, false, 0x73333333);
+    check(mid_keeps && mid_gained == 70 && middle.book == 1 << 19, "at range 800 a tier 3 find is kept on luck 44 and pays 70");
+    let edge_specimen, edge_gained, edge_keeps = play::collect(middle, 3, 800, false, 0x73333334);
+    check(!edge_keeps && edge_gained == 18 && middle.wallet == 88 && middle.round_score == 88, "and degraded on luck 45, paying 70 percent of 25 rounded half up");
+    let common_specimen, common_gained, common_keeps = play::collect(middle, 1, 800, false, 0xFFFFFFFFFFFFFFFF);
     check(common_keeps && common_gained == 4 && middle.book == (1 << 19) | (1 << 13), "an ordinary sample at range 800 pays 70 percent and always enters the book");
 
     var ill = play::enroll(0);
     ill.sick = true;
-    let ill_specimen, ill_gained, ill_keeps = play::collect(ill, 4, 800, 0);
+    let ill_specimen, ill_gained, ill_keeps = play::collect(ill, 4, 800, false, 0);
     check(ill_keeps && ill_gained == 350 && ill.wallet == 350 && ill.round_score == 700, "sickness halves the distance value: 1000 at 70 percent, halved, with the round score unhalved");
-    let worse_specimen, worse_gained, worse_keeps = play::collect(ill, 4, 800, 0xFFFFFFFFFFFFFFFF);
+    let worse_specimen, worse_gained, worse_keeps = play::collect(ill, 4, 800, false, 0xFFFFFFFFFFFFFFFF);
     check(!worse_keeps && worse_gained == 9 && ill.wallet == 359 && ill.round_score == 718, "a degraded find while sick: 25 at 70 percent is 18, halved to 9");
-    let low_specimen, low_gained, low_keeps = play::collect(ill, 1, 3000, 0);
+    let low_specimen, low_gained, low_keeps = play::collect(ill, 1, 3000, false, 0);
     check(low_gained == 1 && ill.wallet == 360 && ill.round_score == 720, "5 at 40 percent is 2, halved to 1");
-    let least_specimen, least_gained, least_keeps = play::collect(ill, 0, 3000, 0);
+    let least_specimen, least_gained, least_keeps = play::collect(ill, 0, 3000, false, 0);
     check(least_gained == 1 && ill.wallet == 361, "no sample ever pays nothing");
 
     var near_total: u64 = 0;
@@ -522,8 +581,8 @@ fn test_distance() {
             tier += 1;
         }
         let value = rules::next_u64(rolls);
-        let a, here, here_kept = play::collect(visitor, tier, 100, value);
-        let b, there, there_kept = play::collect(absentee, tier, 2500, value);
+        let a, here, here_kept = play::collect(visitor, tier, 100, true, value);
+        let b, there, there_kept = play::collect(absentee, tier, 2500, false, value);
         near_total += here;
         far_total += there;
         if tier >= 3 {
@@ -533,7 +592,7 @@ fn test_distance() {
     check(near_total > 5000000 && far_total * 5 < near_total && far_total * 9 > near_total,
           str("200000 samples pay ", near_total, " inside the radius and ", far_total, " far away, between a ninth and a fifth"));
     check(far_kept * 4 > far_lost * 9 / 10 && far_kept * 4 < far_lost * 11 / 10 && visitor.book == (1 << 28) - 1,
-          str("far away ", far_kept, " top finds kept and ", far_lost, " degraded, one in five; the near book is full"));
+          str("far away ", far_kept, " top finds kept and ", far_lost, " degraded, just under one in five; the near book is full"));
 }
 
 fn test_specimens() {
@@ -566,7 +625,7 @@ fn test_specimens() {
     check(even, "tier 0 specimens are uniform within 5 percent over 80000 draws");
     var s = play::enroll(0);
     var all = rules::SplitMix { 5 };
-    for draw in 4000 { play::collect(s, (draw % 6) as! u16, 0, rules::next_u64(all)); }
+    for draw in 4000 { play::collect(s, (draw % 6) as! u16, 0, true, rules::next_u64(all)); }
     check(s.book == (1 << 28) - 1, "a full book has exactly 28 bits");
 }
 

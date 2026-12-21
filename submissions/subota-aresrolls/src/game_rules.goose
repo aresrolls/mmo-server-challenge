@@ -46,12 +46,14 @@ let SPECIMEN_FIRST: u8[6] = [0, 8, 14, 19, 23, 26];
 let SPECIMEN_TOTAL = 28;
 let ANNOUNCE_TIER = 5;
 let TOP_TIER = 3;
+let ZONE_TIER = 5;
 let DEGRADED_TIER = 2;
 let FRESH_RANGE = 200;
 let STALE_RANGE = 1400;
 let PAYOUT_STEP = 20;
-let KEEP_STEP = 15;
+let KEEP_STEP = 24;
 let PAYOUT_FLOOR = 40;
+let KEEP_OUTSIDE = 70;
 let KEEP_FLOOR = 20;
 let SAMPLE_DEGRADED = 0x80;
 let ANNOUNCE_COOLDOWN_TICKS = 100;
@@ -178,8 +180,8 @@ fn payout_percent(range: i64) -> u64 {
     (100 - (clamp(range, FRESH_RANGE, STALE_RANGE) - FRESH_RANGE) / PAYOUT_STEP) as! u64
 }
 
-fn keep_percent(range: i64) -> u64 {
-    (100 - (clamp(range, FRESH_RANGE, STALE_RANGE) - FRESH_RANGE) / KEEP_STEP) as! u64
+fn keep_percent(range: i64, inside: bool) -> u64 {
+    if inside { 100 } else { (KEEP_OUTSIDE - (clamp(range, FRESH_RANGE, STALE_RANGE) - FRESH_RANGE) / KEEP_STEP) as! u64 }
 }
 
 fn field_value(reward: u64, percent: u64) -> u64 {
@@ -190,8 +192,8 @@ fn luck_of(draw: u64) -> u64 {
     ((draw & 0xFFFFFFFF) * 100) >> 32
 }
 
-fn keeps(tier: u16, range: i64, draw: u64) -> bool {
-    tier < TOP_TIER || luck_of(draw) < keep_percent(range)
+fn keeps(tier: u16, range: i64, inside: bool, draw: u64) -> bool {
+    tier < TOP_TIER || inside || (tier < ZONE_TIER && luck_of(draw) < keep_percent(range, false))
 }
 
 fn specimen_of(tier: u16, draw: u64) -> u8 {
@@ -202,8 +204,8 @@ fn book_bit(tier: u16, specimen: u8) -> u8 {
     SPECIMEN_FIRST[tier % TIER_COUNT] + specimen
 }
 
-fn collect(s: Sheet&, tier: u16, range: i64, draw: u64) -> u8, u32, bool {
-    let kept = keeps(tier, range, draw);
+fn collect(s: Sheet&, tier: u16, range: i64, inside: bool, draw: u64) -> u8, u32, bool {
+    let kept = keeps(tier, range, inside, draw);
     let paid_tier: u16 = if kept { tier } else { DEGRADED_TIER };
     let value = field_value(rules::outcome_reward(paid_tier), payout_percent(range));
     let specimen = specimen_of(tier, draw);

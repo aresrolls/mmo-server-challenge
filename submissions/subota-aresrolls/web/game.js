@@ -428,6 +428,10 @@
     hot.tick = tick;
     hot.seed = World.hash(Math.round(x), Math.round(y), 7);
     hot.at = performance.now();
+    if (moved) {
+      zone.entered = false;
+      zone.told = false;
+    }
     refreshYield();
     if (!moved) return;
     if (input.dest && input.dest.mutant) goMutant();
@@ -579,7 +583,7 @@
     c.el.style.borderLeftColor = t.color;
     c.el.className = 'card' + (c.tier >= 3 ? ' big' : '') + (c.fresh ? ' new' : '') + (c.lost ? ' lost' : '');
     c.el.children[0].firstChild.textContent = t.name;
-    c.el.children[0].lastChild.textContent = c.lost ? 'degraded' : c.fresh ? 'new entry' : '';
+    c.el.children[0].lastChild.textContent = c.lost ? (c.tier >= R.zoneTier ? 'outside' : 'degraded') : c.fresh ? 'new entry' : '';
     c.el.children[1].textContent = c.name || t.name + ' sample';
     c.el.children[2].textContent = '+' + num(c.gained) + (c.gained === 1 ? ' stamp' : ' stamps') + (c.lost ? ', paid as ' + D.tiers[R.degradedTier].name : '') + (prof.sick ? ' (sick: halved)' : '');
   }
@@ -657,6 +661,7 @@
   }
 
   const radioState = { announceAt: -1e9, holdUntil: 0 };
+  const zone = { entered: false, told: false };
 
   function radio(text, sound, log) {
     if (log !== false) radioState.holdUntil = performance.now() + 7000;
@@ -799,8 +804,14 @@
   function refreshYield() {
     let key = -1;
     if (net.ext && hot.known) {
-      const d = Math.hypot(me.sx - hot.x, me.sy - hot.y);
-      key = D.payoutAt(d) * 1000 + D.keepAt(d);
+      const y = D.yieldAt(me.sx - hot.x, me.sy - hot.y);
+      key = (y.inside ? 1000000 : 0) + y.pay * 1000 + y.keep;
+      if (y.inside) {
+        zone.entered = true;
+      } else if (zone.entered && !zone.told && performance.now() > radioState.holdUntil) {
+        zone.told = true;
+        radio('Outside the ring: rarest find is lost.', false, false);
+      }
     }
     if (key === lastHudYield) return;
     lastHudYield = key;
@@ -808,10 +819,12 @@
       el.yield.textContent = '';
       return;
     }
-    const pay = Math.floor(key / 1000);
+    const inside = key >= 1000000;
+    const pay = Math.floor(key / 1000) % 1000;
     const keep = key % 1000;
     el.yield.textContent = 'Pay ' + pay + '% \u00b7 top finds ' + keep + '%';
-    el.yield.className = pay === 100 ? 'full' : pay <= 40 ? 'stale' : '';
+    el.yield.title = inside ? 'Inside the ring every find is safe.' : 'Outside the ring the rarest find cannot be secured.';
+    el.yield.className = inside ? 'full' : pay <= 40 ? 'stale' : '';
   }
 
   function refreshDose() {
@@ -846,7 +859,7 @@
     const b = document.createElement('b');
     b.textContent = count + ' of ' + D.total;
     meta.appendChild(b);
-    meta.appendChild(document.createTextNode(' specimens. Title: ' + cur.name + (next ? '. ' + (next.at - count) + ' more for ' + next.name + '.' : '. The book is complete.') + ' ' + D.tiers[R.topTier].name + ' and better are entered only when they arrive undegraded: collect them close to the mutant.'));
+    meta.appendChild(document.createTextNode(' specimens. Title: ' + cur.name + (next ? '. ' + (next.at - count) + ' more for ' + next.name + '.' : '. The book is complete.') + ' ' + D.tiers[R.topTier].name + ' and better are entered only when they arrive undegraded: collect them inside the mutant\'s ring. ' + D.tiers[R.zoneTier].name + ' finds survive nowhere else.'));
     const ladder = $('ladder');
     ladder.textContent = '';
     for (const t of D.titles) {
@@ -1923,7 +1936,8 @@
         phase, id: me.id, name: me.name, x: me.x, y: me.y, sx: me.sx, sy: me.sy, flags: me.flags,
         tick: net.tick, frames: net.frames, ext: net.ext, players: players.size, visible: vis.length,
         hot: hot.known ? { x: hot.x, y: hot.y, r: hot.r } : null,
-        payout: hot.known ? D.payoutAt(Math.hypot(me.sx - hot.x, me.sy - hot.y)) : null, keep: hot.known ? D.keepAt(Math.hypot(me.sx - hot.x, me.sy - hot.y)) : null,
+        payout: hot.known ? D.yieldAt(me.sx - hot.x, me.sy - hot.y).pay : null, keep: hot.known ? D.yieldAt(me.sx - hot.x, me.sy - hot.y).keep : null,
+        zone: hot.known ? D.yieldAt(me.sx - hot.x, me.sy - hot.y).inside : null,
         wallet: prof.wallet, lifetime: prof.lifetime, book: prof.book, dose: prof.dose, gear: prof.gear,
         brigade: myBrigade(), sick: prof.sick, lead: move.lead, moveSeq: move.seq, useSeq: use.seq
       };
