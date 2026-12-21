@@ -83,6 +83,10 @@ struct Outbox {
     sent: u32[RELIABLE_WINDOW],
 }
 
+struct Chunk { next: u32, bytes: u8[CHUNK_BYTES] }
+
+struct Held { owner: u32, sequence: u32, body: u8[..HELD_BYTES] }
+
 struct Cursor { chunk: u32, at: i64 }
 
 struct Farewell { address: u32, port: u16, datagram: u8[BYE_BYTES] }
@@ -118,13 +122,9 @@ root struct Transport {
     sessions: Session[>..] = [],
     outboxes: Outbox[>..] = [],
     free_slots: u32[>..<] = [],
-    address_slots: u32[>..] = [],
-    chunks: u8[>..] = [],
-    chunk_next: u32[>..] = [],
-    held_owner: u32[>..] = [],
-    held_sequence: u32[>..] = [],
-    held_length: u16[>..] = [],
-    held_bytes: u8[>..] = [],
+    address_slots: u32[ADDRESS_TABLE] = [0; ADDRESS_TABLE],
+    chunks: Chunk[>..] = [],
+    held_messages: Held[HELD_SLOTS] = [Held { owner: 0, sequence: 0, body: [] }; HELD_SLOTS],
     chunk_free: u32 = NO_CHUNK,
     live: i64 = 0,
     held: i64 = 0,
@@ -213,13 +213,6 @@ fn cookie_epoch(tick: u32) -> u32 { tick / COOKIE_EPOCH_TICKS }
 fn init(t: Transport&, key0: u64, key1: u64) {
     t.key0 = key0;
     t.key1 = key1;
-    if t.address_slots.len == 0 {
-        push_n(t.address_slots, 0, ADDRESS_TABLE);
-        push_n(t.held_owner, 0, HELD_SLOTS);
-        push_n(t.held_sequence, 0, HELD_SLOTS);
-        push_n(t.held_length, 0, HELD_SLOTS);
-        push_n(t.held_bytes, 0, HELD_SLOTS * HELD_BYTES);
-    }
 }
 
 fn slot_count(t: Transport&) -> i64 { t.sessions.len }
@@ -242,9 +235,9 @@ fn chunks_in_use(t: Transport&) -> i64 {
     var chunk = t.chunk_free;
     while chunk != NO_CHUNK {
         free += 1;
-        chunk = t.chunk_next[chunk];
+        chunk = t.chunks[chunk].next;
     }
-    return t.chunk_next.len - free;
+    return t.chunks.len - free;
 }
 
 fn each_session<F>(t: Transport&) {
@@ -314,19 +307,18 @@ fn address_remove(t: Transport&, slot: i64) {
 fn chunk_take(t: Transport&) -> u32, bool {
     let free = t.chunk_free;
     if free != NO_CHUNK {
-        t.chunk_free = t.chunk_next[free];
-        t.chunk_next[free] = NO_CHUNK;
+        t.chunk_free = t.chunks[free].next;
+        t.chunks[free].next = NO_CHUNK;
         return free, true;
     }
-    let fresh = t.chunk_next.len;
+    let fresh = t.chunks.len;
     guard fresh < CHUNK_LIMIT else { return NO_CHUNK, false; }
-    t.chunk_next.push(NO_CHUNK);
-    push_n(t.chunks, 0, CHUNK_BYTES);
+    t.chunks.push(Chunk { next: NO_CHUNK, bytes: [0; CHUNK_BYTES] });
     return fresh as u32, true;
 }
 
 fn chunk_give(t: Transport&, chunk: u32) {
-    t.chunk_next[chunk] = t.chunk_free;
+    t.chunks[chunk].next = t.chunk_free;
     t.chunk_free = chunk;
 }
 
@@ -341,15 +333,14 @@ fn outbox_write(t: Transport&, slot: i64, bytes: const u8[:]) -> bool {
                 box.head_chunk = fresh;
                 box.head_at = 0;
             } else {
-                t.chunk_next[box.tail_chunk] = fresh;
+                t.chunks[box.tail_chunk].next = fresh;
             }
             box.tail_chunk = fresh;
             box.tail_at = 0;
         }
         let at: i64 = box.tail_at;
         let take = min(bytes.len - done, CHUNK_BYTES - at);
-        let base = box.tail_chunk * CHUNK_BYTES + at;
-        t.chunks[base..base + take].move_from(bytes[done..done + take]);
+        t.chunks[box.tail_chunk].bytes[at..at + take].move_from(bytes[done..done + take]);
         box.tail_at = (at + take) as u32;
         done += take;
     }
@@ -368,7 +359,7 @@ fn outbox_skip(t: Transport&, slot: i64, count: i64) {
         }
         left -= room;
         let passed = box.head_chunk;
-        box.head_chunk = t.chunk_next[passed];
+        box.head_chunk = t.chunks[passed].next;
         box.head_at = 0;
         chunk_give(t, passed);
     }
@@ -378,7 +369,7 @@ fn outbox_release(t: Transport&, slot: i64) {
     let box .= t.outboxes[slot];
     var chunk = box.head_chunk;
     while chunk != NO_CHUNK {
-        let next = t.chunk_next[chunk];
+        let next = t.chunks[chunk].next;
         chunk_give(t, chunk);
         chunk = next;
     }
@@ -392,7 +383,7 @@ fn cursor_skip(t: Transport&, cursor: Cursor&, count: i64) {
     var left = count;
     while left > 0 {
         if cursor.at == CHUNK_BYTES {
-            cursor.chunk = t.chunk_next[cursor.chunk];
+            cursor.chunk = t.chunks[cursor.chunk].next;
             cursor.at = 0;
         }
         let take = min(left, CHUNK_BYTES - cursor.at);
@@ -405,12 +396,11 @@ fn cursor_copy(t: Transport&, cursor: Cursor&, out: u8[:], at: i64, count: i64) 
     var done = 0;
     while done < count {
         if cursor.at == CHUNK_BYTES {
-            cursor.chunk = t.chunk_next[cursor.chunk];
+            cursor.chunk = t.chunks[cursor.chunk].next;
             cursor.at = 0;
         }
         let take = min(count - done, CHUNK_BYTES - cursor.at);
-        let base = cursor.chunk * CHUNK_BYTES + cursor.at;
-        out[at + done..at + done + take].move_from(t.chunks[base..base + take]);
+        out[at + done..at + done + take].move_from(t.chunks[cursor.chunk].bytes[cursor.at..cursor.at + take]);
         cursor.at += take;
         done += take;
     }
@@ -472,8 +462,8 @@ fn held_drop(t: Transport&, slot: i64) {
     let s .= t.sessions[slot];
     for index in HELD_SLOTS {
         guard s.held > 0 else { break; }
-        if t.held_owner[index] == slot + 1 {
-            t.held_owner[index] = 0;
+        if t.held_messages[index].owner == slot + 1 {
+            t.held_messages[index].owner = 0;
             t.held -= 1;
             s.held -= 1;
         }
@@ -482,7 +472,8 @@ fn held_drop(t: Transport&, slot: i64) {
 
 fn held_find(t: Transport&, slot: i64, sequence: u32) -> i64 {
     for index in HELD_SLOTS {
-        if t.held_owner[index] == slot + 1 && t.held_sequence[index] == sequence { return index; }
+        let held .= t.held_messages[index];
+        if held.owner == slot + 1 && held.sequence == sequence { return index; }
     }
     return -1;
 }
@@ -492,19 +483,19 @@ fn held_keep(t: Transport&, slot: i64, sequence: u32, body: const u8[:]) {
     guard body.len <= HELD_BYTES && sequence - s.receive_next <= HELD_SPAN && t.held < HELD_SLOTS else { return; }
     var spare = -1;
     for index in HELD_SLOTS {
-        let owner = t.held_owner[index];
-        if owner == 0 {
+        let held .= t.held_messages[index];
+        if held.owner == 0 {
             if spare < 0 { spare = index; }
-        } else if owner == slot + 1 && t.held_sequence[index] == sequence {
+        } else if held.owner == slot + 1 && held.sequence == sequence {
             return;
         }
     }
     guard spare >= 0 else { return; }
-    t.held_owner[spare] = (slot + 1) as u32;
-    t.held_sequence[spare] = sequence;
-    t.held_length[spare] = body.len as u16;
-    let base = spare * HELD_BYTES;
-    t.held_bytes[base..base + body.len].move_from(body);
+    let held .= t.held_messages[spare];
+    held.owner = (slot + 1) as u32;
+    held.sequence = sequence;
+    held.body.clear();
+    held.body.append(body);
     t.held += 1;
     s.held += 1;
 }
@@ -676,9 +667,9 @@ fn on_data<F>(t: Transport&, tick: u32, address: u32, port: u16, datagram: const
             while s.held > 0 {
                 let index = held_find(t, slot, s.receive_next);
                 guard index >= 0 else { break; }
-                let base = index * HELD_BYTES;
-                let kept = t.held_bytes[base..base + t.held_length[index]];
-                t.held_owner[index] = 0;
+                let held .= t.held_messages[index];
+                let kept: const u8[:] = held.body;
+                held.owner = 0;
                 t.held -= 1;
                 s.held -= 1;
                 s.receive_next += 1;
