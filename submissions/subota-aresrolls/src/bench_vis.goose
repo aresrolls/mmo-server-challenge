@@ -134,10 +134,10 @@ fn serve(bench: Bench&, index: vis::Index&, selection: vis::Selection&, position
     vis::select(index, position, selection);
     lap.viewers += 1;
     lap.records += selection.record_total;
-    lap.runs += selection.run_count;
+    lap.runs += selection.runs.len;
     lap.loose += selection.loose_count;
-    lap.enters += selection.enter_count;
-    lap.leaves += selection.leave_count;
+    lap.enters += selection.enter_ids.len;
+    lap.leaves += selection.leave_ids.len;
     guard copies else { return; }
     let size = selection.record_total * vis::RECORD_SIZE;
     if bench.arena_at + size > ARENA_SIZE { bench.arena_at = 0; }
@@ -185,8 +185,8 @@ fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
     let granted = shim::simd_set(level);
     index.vector = granted > shim::SIMD_NONE;
     index.epoch = -1;
-    index.previous_count = 0;
-    index.departed_count = 0;
+    index.previous_ids.clear();
+    index.departed.clear();
     for &id in index.history_ids { id = vis::NO_ID; }
     bench.scattered.clear();
     for mover in bench.movers { if serves(mover.id) { bench.scattered.push(mover.id); } }
@@ -228,8 +228,6 @@ fn main() {
     var index = vis::Index { .. };
     var selection = vis::Selection { .. };
     bench.arena.resize(ARENA_SIZE, 0);
-    vis::prepare(index);
-    vis::prepare(selection);
     let arguments = args();
     if arguments.len > 1 {
         for n in 1..arguments.len {

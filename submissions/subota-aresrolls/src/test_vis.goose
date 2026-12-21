@@ -313,8 +313,7 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
     assert(vis::surveys_now(index, position) == survey);
     if survey { tally.surveys += 1; }
 
-    for n in selection.enter_count {
-        let id = selection.enter_ids[n];
+    for id in selection.enter_ids {
         let target = actor_of_id(id);
         assert(target != viewer);
         assert(model.actors[target].alive && model.actors[target].id == id);
@@ -322,18 +321,17 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
         learn(model, viewer * ACTOR_COUNT + target, id);
         tally.enters += 1;
     }
-    for n in selection.leave_count {
-        let id = selection.leave_ids[n];
+    for id in selection.leave_ids {
         forget(model, viewer * ACTOR_COUNT + actor_of_id(id), id);
         tally.leaves += 1;
     }
 
     var total = 0;
-    for run in selection.run_count {
-        let first = selection.run_starts[run] as i64;
-        let count = selection.run_counts[run] as i64;
+    for run in selection.runs {
+        let first = run.start as i64;
+        let count = run.count as i64;
         assert(count > 0 && first + count <= index.row_count);
-        assert(vis::run_bytes(index, selection, run).len == count * vis::RECORD_SIZE);
+        assert(vis::run_bytes(index, run).len == count * vis::RECORD_SIZE);
         for at in first..first + count { check_record(model, viewer, index.rows[at], tally); }
         total += count;
     }
@@ -386,11 +384,9 @@ fn check_viewer(model: Model&, index: vis::Index&, selection: vis::Selection&, p
 }
 
 fn same_selection(a: vis::Selection&, b: vis::Selection&) -> bool {
-    guard a.survey == b.survey && a.record_total == b.record_total && a.run_count == b.run_count && a.loose_count == b.loose_count else { return false; }
-    guard a.enter_count == b.enter_count && a.leave_count == b.leave_count else { return false; }
-    guard a.run_starts[..a.run_count] == b.run_starts[..b.run_count] && a.run_counts[..a.run_count] == b.run_counts[..b.run_count] else { return false; }
-    guard vis::loose_bytes(a) == vis::loose_bytes(b) else { return false; }
-    return a.enter_ids[..a.enter_count] == b.enter_ids[..b.enter_count] && a.leave_ids[..a.leave_count] == b.leave_ids[..b.leave_count];
+    guard a.survey == b.survey && a.record_total == b.record_total && a.loose_count == b.loose_count else { return false; }
+    guard a.runs == b.runs && vis::loose_bytes(a) == vis::loose_bytes(b) else { return false; }
+    return a.enter_ids == b.enter_ids && a.leave_ids == b.leave_ids;
 }
 
 fn agree(plain: vis::Index&, vector: vis::Index&, kept: vis::Selection&, picked: vis::Selection&, board: const vis::Row[:]) -> i64 {
@@ -499,13 +495,6 @@ fn main() {
     var vector_selection = vis::Selection { .. };
     var twin_index = vis::Index { .. };
     prepare(model);
-    vis::prepare(index);
-    vis::prepare(selection);
-    vis::prepare(plain_index);
-    vis::prepare(plain_selection);
-    vis::prepare(vector_index);
-    vis::prepare(vector_selection);
-    vis::prepare(twin_index);
     vector_index.vector = true;
     twin_index.vector = true;
     run_agreement(plain_index, vector_index, plain_selection, vector_selection);

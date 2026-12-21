@@ -36,45 +36,41 @@ let VECTOR_ROWS_MIN = 8;
 
 type Row = board::Row;
 
+struct Departure { id: u32, epoch: i64 }
+
+struct Run { start: u32, count: u32 }
+
 root struct Index {
     epoch:             i64      = -1,
     row_count:         i64      = 0,
-    newborn_count:     i64      = 0,
-    departed_count:    i64      = 0,
-    previous_count:    i64      = 0,
     drift:             f32      = 0.0,
     vector:            bool     = false,
-    rows:              Row[>..] = [],
-    xs:                f32[>..] = [],
-    ys:                f32[>..] = [],
-    old_xs:            f32[>..] = [],
-    old_ys:            f32[>..] = [],
-    cell_keys:         u32[>..] = [],
-    cell_starts:       u32[>..] = [],
-    newborn_positions: u32[>..] = [],
-    departed_ids:      u32[>..] = [],
-    departed_epochs:   i64[>..] = [],
-    previous_ids:      u32[>..] = [],
-    history_ids:       u32[>..] = [],
-    history_xs:        f32[>..] = [],
-    history_ys:        f32[>..] = [],
-    birth_epochs:      i64[>..] = [],
-    positions_by_slot: u32[>..] = [],
+    rows:              Row[ROW_CAPACITY]       = [Row { 0, 0.0, 0.0, 0 }; ROW_CAPACITY],
+    xs:                f32[ROW_CAPACITY]       = [0.0; ROW_CAPACITY],
+    ys:                f32[ROW_CAPACITY]       = [0.0; ROW_CAPACITY],
+    old_xs:            f32[ROW_CAPACITY]       = [0.0; ROW_CAPACITY],
+    old_ys:            f32[ROW_CAPACITY]       = [0.0; ROW_CAPACITY],
+    cell_keys:         u32[ROW_CAPACITY]       = [0; ROW_CAPACITY],
+    cell_starts:       u32[CELL_START_COUNT]   = [0; CELL_START_COUNT],
+    newborn_positions: u32[..ROW_CAPACITY]     = [],
+    departed:          Departure[..DEPARTED_CAPACITY] = [],
+    previous_ids:      u32[..ROW_CAPACITY]     = [],
+    history_ids:       u32[HISTORY_SIZE]       = [NO_ID; HISTORY_SIZE],
+    history_xs:        f32[HISTORY_SIZE]       = [0.0; HISTORY_SIZE],
+    history_ys:        f32[HISTORY_SIZE]       = [0.0; HISTORY_SIZE],
+    birth_epochs:      i64[SLOT_COUNT]         = [0; SLOT_COUNT],
+    positions_by_slot: u32[SLOT_COUNT]         = [0; SLOT_COUNT],
 }
 
 root struct Selection {
     survey:       bool     = false,
     record_total: i64      = 0,
-    run_count:    i64      = 0,
     loose_count:  i64      = 0,
-    enter_count:  i64      = 0,
-    leave_count:  i64      = 0,
-    run_starts:   u32[>..] = [],
-    run_counts:   u32[>..] = [],
-    loose:        Row[>..] = [],
-    enter_ids:    u32[>..] = [],
-    leave_ids:    u32[>..] = [],
-    picks:        u32[>..] = [],
+    runs:         Run[..ROW_CAPACITY]                     = [],
+    enter_ids:    u32[..ROW_CAPACITY]                     = [],
+    leave_ids:    u32[..DEPARTED_CAPACITY + ROW_CAPACITY] = [],
+    loose:        Row[LOOSE_CAPACITY]                     = [Row { 0, 0.0, 0.0, 0 }; LOOSE_CAPACITY],
+    picks:        u32[PICK_CAPACITY]                      = [0; PICK_CAPACITY],
 }
 
 struct Viewer {
@@ -85,34 +81,6 @@ struct Viewer {
     old_x:       f32,
     old_y:       f32,
     established: bool,
-}
-
-fn prepare(index: Index&) {
-    index.rows.resize(ROW_CAPACITY, Row { 0, 0.0, 0.0, 0 });
-    index.xs.resize(ROW_CAPACITY, 0.0);
-    index.ys.resize(ROW_CAPACITY, 0.0);
-    index.old_xs.resize(ROW_CAPACITY, 0.0);
-    index.old_ys.resize(ROW_CAPACITY, 0.0);
-    index.cell_keys.resize(ROW_CAPACITY, 0);
-    index.cell_starts.resize(CELL_START_COUNT, 0);
-    index.newborn_positions.resize(ROW_CAPACITY, 0);
-    index.departed_ids.resize(DEPARTED_CAPACITY, 0);
-    index.departed_epochs.resize(DEPARTED_CAPACITY, 0);
-    index.previous_ids.resize(ROW_CAPACITY, 0);
-    index.history_ids.resize(HISTORY_SIZE, NO_ID);
-    index.history_xs.resize(HISTORY_SIZE, 0.0);
-    index.history_ys.resize(HISTORY_SIZE, 0.0);
-    index.birth_epochs.resize(SLOT_COUNT, 0);
-    index.positions_by_slot.resize(SLOT_COUNT, 0);
-}
-
-fn prepare(selection: Selection&) {
-    selection.run_starts.resize(ROW_CAPACITY, 0);
-    selection.run_counts.resize(ROW_CAPACITY, 0);
-    selection.loose.resize(LOOSE_CAPACITY, Row { 0, 0.0, 0.0, 0 });
-    selection.enter_ids.resize(ROW_CAPACITY, 0);
-    selection.leave_ids.resize(DEPARTED_CAPACITY + ROW_CAPACITY, 0);
-    selection.picks.resize(PICK_CAPACITY, 0);
 }
 
 inline fn cell_of(coordinate: f32) -> i64 {
@@ -160,7 +128,7 @@ fn rebuild(index: Index&, board: const Row[:]) {
     let old_xs = index.history_xs[old_base..old_base + SLOT_COUNT];
     let old_ys = index.history_ys[old_base..old_base + SLOT_COUNT];
     assert(recent_ids.len == SLOT_COUNT && old_ids.len == SLOT_COUNT && old_xs.len == SLOT_COUNT && old_ys.len == SLOT_COUNT);
-    var newborn_count = 0;
+    index.newborn_positions.clear();
     var drift_squared: f32 = 0.0;
     for row, i in board {
         let slot = slot_of(row.id);
@@ -181,35 +149,28 @@ fn rebuild(index: Index&, board: const Row[:]) {
         } else {
             index.old_xs[position] = ABSENT_COORDINATE;
             index.old_ys[position] = ABSENT_COORDINATE;
-            index.newborn_positions[newborn_count] = position as u32;
-            newborn_count += 1;
+            index.newborn_positions.push(position as u32);
         }
         if recent_ids[slot] != row.id { index.birth_epochs[slot] = epoch; }
         index.positions_by_slot[slot] = position as u32;
     }
     index.row_count = count;
-    index.newborn_count = newborn_count;
     index.drift = sqrt(drift_squared);
 
     var kept = 0;
-    for i in index.departed_count {
-        if index.departed_epochs[i] > epoch - SURVEY_PERIOD {
-            index.departed_ids[kept] = index.departed_ids[i];
-            index.departed_epochs[kept] = index.departed_epochs[i];
+    for i in index.departed.len {
+        let departure = index.departed[i];
+        if departure.epoch > epoch - SURVEY_PERIOD {
+            index.departed[kept] = departure;
             kept += 1;
         }
     }
-    for i in index.previous_count {
-        let id = index.previous_ids[i];
-        if now_ids[slot_of(id)] != id {
-            index.departed_ids[kept] = id;
-            index.departed_epochs[kept] = epoch;
-            kept += 1;
-        }
+    index.departed.resize(kept);
+    for id in index.previous_ids {
+        if now_ids[slot_of(id)] != id { index.departed.push(Departure { id: id, epoch: epoch }); }
     }
-    index.departed_count = kept;
-    for row, i in board { index.previous_ids[i] = row.id; }
-    index.previous_count = count;
+    index.previous_ids.clear();
+    for row in board { index.previous_ids.push(row.id); }
 }
 
 inline fn id_at(index: Index&, position: i64) -> u32 { index.rows[position].id }
@@ -231,13 +192,11 @@ fn surveys_now(index: Index&, position: i64) -> bool {
 inline fn add_run(selection: Selection&, first: i64, last: i64) {
     guard first < last else { return; }
     selection.record_total += last - first;
-    let count = selection.run_count;
-    if count > 0 && selection.run_starts[count - 1] as i64 + selection.run_counts[count - 1] == first {
-        selection.run_counts[count - 1] += (last - first) as u32;
+    let count = selection.runs.len;
+    if count > 0 && selection.runs[count - 1].start as i64 + selection.runs[count - 1].count == first {
+        selection.runs[count - 1].count += (last - first) as u32;
     } else {
-        selection.run_starts[count] = first as u32;
-        selection.run_counts[count] = (last - first) as u32;
-        selection.run_count = count + 1;
+        selection.runs.push(Run { start: first as u32, count: (last - first) as u32 });
     }
 }
 
@@ -251,13 +210,11 @@ inline fn add_run_without(selection: Selection&, first: i64, last: i64, excluded
 }
 
 inline fn add_enter(selection: Selection&, id: u32) {
-    selection.enter_ids[selection.enter_count] = id;
-    selection.enter_count += 1;
+    selection.enter_ids.push(id);
 }
 
 inline fn add_leave(selection: Selection&, id: u32) {
-    selection.leave_ids[selection.leave_count] = id;
-    selection.leave_count += 1;
+    selection.leave_ids.push(id);
 }
 
 checkfree inline fn count_changed(xs: const f32[:], ys: const f32[:], old_xs: const f32[:], old_ys: const f32[:], viewer: Viewer) -> u32 {
@@ -421,8 +378,8 @@ fn select_nearby(index: Index&, selection: Selection&, viewer: Viewer, age: i64)
         }
     }
     let survey_base = history_base(index, age);
-    for n in index.newborn_count {
-        let position = index.newborn_positions[n] as i64;
+    for newborn in index.newborn_positions {
+        let position = newborn as i64;
         guard position != viewer.position else { continue; }
         let dx = index.xs[position] - viewer.x;
         let dy = index.ys[position] - viewer.y;
@@ -507,8 +464,8 @@ fn select_survey(index: Index&, selection: Selection&, viewer: Viewer) {
         }
     }
     guard viewer.established else { return; }
-    for n in index.newborn_count {
-        let position = index.newborn_positions[n] as i64;
+    for newborn in index.newborn_positions {
+        let position = newborn as i64;
         guard position != viewer.position else { continue; }
         let dx = index.xs[position] - viewer.x;
         let dy = index.ys[position] - viewer.y;
@@ -519,8 +476,8 @@ fn select_survey(index: Index&, selection: Selection&, viewer: Viewer) {
         if told && !now { add_leave(selection, id); }
     }
     let old_base = history_base(index, SURVEY_PERIOD);
-    for n in index.departed_count {
-        let id = index.departed_ids[n];
+    for departure in index.departed {
+        let id = departure.id;
         let slot = slot_of(id);
         if index.history_ids[old_base + slot] == id {
             let dx = index.history_xs[old_base + slot] - viewer.old_x;
@@ -535,10 +492,10 @@ fn select_survey(index: Index&, selection: Selection&, viewer: Viewer) {
 fn select(index: Index&, position: i64, selection: Selection&) {
     assert(position >= 0 && position < index.row_count);
     selection.record_total = 0;
-    selection.run_count = 0;
+    selection.runs.clear();
     selection.loose_count = 0;
-    selection.enter_count = 0;
-    selection.leave_count = 0;
+    selection.enter_ids.clear();
+    selection.leave_ids.clear();
     let slot = slot_of(index.rows[position].id);
     let age = survey_age(index, slot);
     let established = index.old_xs[position] < ABSENT_THRESHOLD;
@@ -555,9 +512,9 @@ fn select(index: Index&, position: i64, selection: Selection&) {
     if age == 0 { select_survey(index, selection, viewer); } else { select_nearby(index, selection, viewer, age); }
 }
 
-inline fn run_bytes(index: Index&, selection: Selection&, run: i64) -> const u8[:] {
-    let first = selection.run_starts[run] as i64 * RECORD_SIZE;
-    bytes_of(index.rows)[first..first + selection.run_counts[run] as i64 * RECORD_SIZE]
+inline fn run_bytes(index: Index&, run: Run) -> const u8[:] {
+    let first = run.start as i64 * RECORD_SIZE;
+    bytes_of(index.rows)[first..first + run.count as i64 * RECORD_SIZE]
 }
 
 inline fn loose_bytes(selection: Selection&) -> const u8[:] {
@@ -566,8 +523,8 @@ inline fn loose_bytes(selection: Selection&) -> const u8[:] {
 
 fn copy_records(index: Index&, selection: Selection&, out: u8[:]) -> i64 {
     var at = 0;
-    for run in selection.run_count {
-        let bytes = run_bytes(index, selection, run);
+    for run in selection.runs {
+        let bytes = run_bytes(index, run);
         out[at..at + bytes.len].move_from(bytes);
         at += bytes.len;
     }

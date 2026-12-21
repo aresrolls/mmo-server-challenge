@@ -393,16 +393,15 @@ fn announce(c: Ctx, slot: i64) -> bool {
     let s .= c.selection;
     var at = 0;
     var name: u8[shim::DIR_NAME_BYTES] = [0; shim::DIR_NAME_BYTES];
-    for i in s.enter_count {
-        let id = s.enter_ids[i];
+    for id in s.enter_ids {
         let length = max(shim::dir_get(id, name), 0);
         at = wire::write_info(w.frames, at, id, name[..length]);
     }
     var done = 0;
-    while done < s.leave_count {
-        let take = min(s.leave_count - done, LEAVE_IDS_PER_FRAME);
+    while done < s.leave_ids.len {
+        let take = min(s.leave_ids.len - done, LEAVE_IDS_PER_FRAME);
         at = wire::write_leave_header(w.frames, at, w.tick, take);
-        for i in done..done + take { at = wire::write_leave_id(w.frames, at, s.leave_ids[i]); }
+        for id in s.leave_ids[done..done + take] { at = wire::write_leave_id(w.frames, at, id); }
         done += take;
     }
     return transport::rel_append(c.net, slot, w.frames[..at]);
@@ -412,7 +411,7 @@ fn serve(c: Ctx, position: i64, slot: i64) {
     let w .= c.world;
     let s .= c.selection;
     vis::select(c.index, position, s);
-    if s.enter_count + s.leave_count > 0 {
+    if s.enter_ids.len + s.leave_ids.len > 0 {
         guard announce(c, slot) else {
             drop_session(c, slot);
             return;
@@ -430,9 +429,9 @@ fn serve(c: Ctx, position: i64, slot: i64) {
         guard train.fits else { return; }
     }
     var left = train.records * vis::RECORD_SIZE;
-    for run in s.run_count {
+    for run in s.runs {
         guard left > 0 else { break; }
-        let bytes = vis::run_bytes(c.index, s, run);
+        let bytes = vis::run_bytes(c.index, run);
         let take = min(bytes.len, left);
         transport::train_rows(train, w.out, bytes[..take]);
         left -= take;
@@ -554,9 +553,7 @@ thread_fn run(index: i64) {
     var game_state = game::State { .. };
     prepare(world, index);
     transport::init(net, random_seed(), random_seed());
-    vis::prepare(index_of_everyone);
     index_of_everyone.vector = settings.kernel > shim::SIMD_NONE;
-    vis::prepare(selection);
     game::prepare(game_state, index);
     if settings.pin { shim::worker_pin(index % max(hardware_threads(), 1)); }
     let c = Ctx { world: world, net: net, index: index_of_everyone, selection: selection, game: game_state };
