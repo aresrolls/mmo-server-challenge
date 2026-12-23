@@ -47,6 +47,9 @@ enum {
     BUS_BYTES_PER_WORKER = 64 << 10,
     DIRECTORY_ENTRIES = 1 << 16,
     DIRECTORY_NAME_BYTES = 16,
+    DIRECTORY_CARD_WORDS = 3,
+    DIRECTORY_CARD_BYTES = 24,
+    DIRECTORY_AHEAD = 8,
     BARRIER_SPIN_ROUNDS = 200,
     DIAG_CPUS = 64,
     DIAG_FILE_BYTES = 16384,
@@ -89,6 +92,7 @@ typedef struct { const send_msg *data; int64_t len; } send_msg_slice;
 
 typedef struct { const float *data; int64_t len; } const_float_slice;
 typedef struct { uint32_t *data; int64_t len; } pick_slice;
+typedef struct { const uint32_t *data; int64_t len; } const_id_slice;
 
 typedef struct { uint8_t *data; int64_t len; } row_slice;
 typedef struct { const uint8_t *data; int64_t len; } const_row_slice;
@@ -164,7 +168,9 @@ typedef struct {
     _Atomic uint32_t occupied;
     _Atomic uint64_t name_low;
     _Atomic uint64_t name_high;
-} directory_entry;
+    _Atomic uint32_t card_length;
+    _Atomic uint64_t card[DIRECTORY_CARD_WORDS];
+} __attribute__((aligned(CACHE_LINE))) directory_entry;
 
 static socket_state sockets[MAX_SOCKETS];
 static worker_state workers[MAX_WORKERS];
@@ -691,6 +697,7 @@ bool shim_dir_put(uint32_t id, const_byte_slice name) {
     atomic_store_explicit(&entry->name_length, (uint32_t)name.len, memory_order_relaxed);
     atomic_store_explicit(&entry->name_low, halves[0], memory_order_relaxed);
     atomic_store_explicit(&entry->name_high, halves[1], memory_order_relaxed);
+    atomic_store_explicit(&entry->card_length, 0, memory_order_relaxed);
     atomic_store_explicit(&entry->occupied, 1, memory_order_relaxed);
     atomic_store(&entry->sequence, locked + 1);
     return true;
@@ -722,6 +729,49 @@ int64_t shim_dir_get(uint32_t id, byte_slice out) {
         memcpy(out.data, halves, length);
         return length;
     }
+}
+
+bool shim_dir_card(uint32_t id, const_byte_slice card) {
+    if (card.len < 1 || card.len > DIRECTORY_CARD_BYTES) return false;
+    uint64_t words[DIRECTORY_CARD_WORDS] = { 0, 0, 0 };
+    memcpy(words, card.data, (size_t)card.len);
+    directory_entry *entry = &directory[id & (DIRECTORY_ENTRIES - 1)];
+    uint32_t locked = directory_lock(entry);
+    bool present = atomic_load_explicit(&entry->occupied, memory_order_relaxed) != 0
+        && atomic_load_explicit(&entry->id, memory_order_relaxed) == id;
+    if (present) {
+        for (int k = 0; k < DIRECTORY_CARD_WORDS; k++) atomic_store_explicit(&entry->card[k], words[k], memory_order_relaxed);
+        atomic_store_explicit(&entry->card_length, (uint32_t)card.len, memory_order_relaxed);
+    }
+    atomic_store(&entry->sequence, locked + 1);
+    return present;
+}
+
+int64_t shim_dir_cards(const_id_slice ids, byte_slice out) {
+    int64_t done = 0;
+    int64_t at = 0;
+    while (done < ids.len && at + DIRECTORY_CARD_BYTES <= out.len) {
+        if (done + DIRECTORY_AHEAD < ids.len) __builtin_prefetch(&directory[ids.data[done + DIRECTORY_AHEAD] & (DIRECTORY_ENTRIES - 1)]);
+        uint32_t id = ids.data[done];
+        directory_entry *entry = &directory[id & (DIRECTORY_ENTRIES - 1)];
+        uint64_t words[DIRECTORY_CARD_WORDS];
+        uint32_t length;
+        bool present;
+        for (;;) {
+            uint32_t before = atomic_load(&entry->sequence);
+            if (before & 1) { cpu_relax(); continue; }
+            present = atomic_load_explicit(&entry->occupied, memory_order_relaxed) != 0
+                && atomic_load_explicit(&entry->id, memory_order_relaxed) == id;
+            length = atomic_load_explicit(&entry->card_length, memory_order_relaxed);
+            for (int k = 0; k < DIRECTORY_CARD_WORDS; k++) words[k] = atomic_load_explicit(&entry->card[k], memory_order_relaxed);
+            if (atomic_load(&entry->sequence) == before) break;
+        }
+        if (!present || length < 1 || length > DIRECTORY_CARD_BYTES) break;
+        memcpy(out.data + at, words, DIRECTORY_CARD_BYTES);
+        at += length;
+        done++;
+    }
+    return (done << 32) | at;
 }
 
 void shim_stats_read(stats_snapshot *out) {

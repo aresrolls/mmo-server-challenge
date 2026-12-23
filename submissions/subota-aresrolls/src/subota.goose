@@ -62,6 +62,7 @@ fn main() {
         kernel: shim::simd_set(number_setting("SUBOTA_SIMD", shim::SIMD_AVX512)),
         flush_bytes: clamp(number_setting("SUBOTA_FLUSH_BYTES", worker::FLUSH_BYTES), worker::FLUSH_BYTES_MIN, worker::FLUSH_BYTES_MAX),
         by_slot: number_setting("SUBOTA_BY_SLOT", 0) != 0,
+        cards: number_setting("SUBOTA_CARDS", 1) != 0,
     };
     let terrain_path = text_setting("SUBOTA_TERRAIN", TERRAIN_FILE);
     let fault = rules::load_terrain(worker::terrain, terrain_path);

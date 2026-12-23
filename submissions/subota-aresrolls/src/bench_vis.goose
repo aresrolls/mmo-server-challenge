@@ -7,6 +7,7 @@ import rules;
 import transport;
 import game;
 import worker;
+import wire;
 
 let WORLD = 10000.0;
 let STEP = 5.0;
@@ -294,6 +295,12 @@ fn enlist(c: worker::Ctx, count: i64, sink: u16) {
     }
 }
 
+fn enroll(id: u32, name: const u8[:]) {
+    var card: u8[shim::DIR_CARD_BYTES] = [0; shim::DIR_CARD_BYTES];
+    shim::dir_put(id, name);
+    shim::dir_card(id, card[..wire::write_info(card, 0, id, name)]);
+}
+
 fn settle(c: worker::Ctx) {
     for slot in c.net.sessions.len {
         let s .= c.net.sessions[slot];
@@ -314,16 +321,18 @@ fn announce_all(c: worker::Ctx) {
     }
 }
 
-struct Way { flush_bytes: i64, batch: i64, by_slot: bool }
+struct Way { flush_bytes: i64, batch: i64, by_slot: bool, cards: bool }
 
 fn way_name(way: Way) -> u8[>..] {
-    str("flush ", way.flush_bytes / 1024, " KB, batch ", way.batch, if way.by_slot { ", by slot" } else { ", by cell" })
+    str("flush ", way.flush_bytes / 1024, " KB, batch ", way.batch, if way.by_slot { ", by slot" } else { ", by cell" },
+        if way.cards { ", cards" } else { ", names" })
 }
 
 fn drive(c: worker::Ctx, way: Way, timed: bool, total: Path&) {
     let w .= c.world;
     worker::settings.flush_bytes = way.flush_bytes;
     worker::settings.by_slot = way.by_slot;
+    worker::settings.cards = way.cards;
     shim::send_batch_set(way.batch);
     let send_before = w.phase_ns[worker::PHASE_SEND];
     let begin = clock_ns();
@@ -358,7 +367,7 @@ fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i6
     let granted = shim::simd_set(level);
     index.vector = granted > shim::SIMD_NONE;
     forget(index);
-    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES, by_slot: false };
+    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES, by_slot: false, cards: true };
     rules::load_terrain(worker::terrain, "");
     let base = open_sockets();
     var told_world = worker::World { .. };
@@ -383,7 +392,7 @@ fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i6
     for n in count {
         var name: u8[>..] = [];
         format(name, "Bot", n);
-        shim::dir_put(mover_id(n), name);
+        enroll(mover_id(n), name);
     }
     var select_ns = 0;
     var announce_ns = 0;
@@ -466,7 +475,7 @@ fn agree(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i
     let granted = shim::simd_set(level);
     index.vector = granted > shim::SIMD_NONE;
     forget(index);
-    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES, by_slot: false };
+    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES, by_slot: false, cards: true };
     rules::load_terrain(worker::terrain, "");
     let base = open_sockets();
     var first_world = worker::World { .. };
@@ -491,7 +500,7 @@ fn agree(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i
     for n in count {
         var name: u8[>..] = [];
         format(name, "Bot", n);
-        shim::dir_put(mover_id(n), name);
+        enroll(mover_id(n), name);
     }
     var unused = Path { 0, 0, 0, 0 };
     var datagrams = 0;
@@ -529,7 +538,7 @@ fn survey(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: 
 
 fn paths(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, tried: Way) {
     let best = shim::simd_supported();
-    let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false };
+    let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false, cards: true };
     path(bench, index, selection, count, Scene.Standing, best, usual, tried);
     path(bench, index, selection, count, Scene.Converging, best, usual, tried);
 }
@@ -550,20 +559,21 @@ fn main() {
     var checked = false;
     var agreed = true;
     var counted = 0;
-    var tried = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false };
+    var tried = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false, cards: true };
     let arguments = args();
     for n in 1..arguments.len {
         if arguments[n] == "vis" { followed = false; }
         if arguments[n] == "path" { surveyed = false; }
         if arguments[n] == "check" { checked = true; }
         if arguments[n] == "slot" { tried.by_slot = true; }
+        if arguments[n] == "names" { tried.cards = false; }
         tried.flush_bytes = number_after(arguments[n], "flush=", tried.flush_bytes);
         tried.batch = number_after(arguments[n], "batch=", tried.batch);
         let count, ok = parse_int(arguments[n]);
         guard ok && count > 0 && count <= vis::ROW_CAPACITY else { continue; }
         counted += 1;
         if checked {
-            let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false };
+            let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false, cards: true };
             let best = shim::simd_supported();
             agreed = agree(bench, index, selection, count, Scene.Standing, best, usual, tried) && agreed;
             agreed = agree(bench, index, selection, count, Scene.Marching, best, usual, tried) && agreed;

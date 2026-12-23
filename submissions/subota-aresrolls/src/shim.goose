@@ -10,6 +10,9 @@ let TICK_NS = 50000000;
 let BOARD_ROWS_PER_WORKER = 40000;
 let BUS_BYTES_PER_WORKER = 65536;
 let DIR_NAME_BYTES = 16;
+let DIR_CARD_BYTES = 24;
+let DIR_CARDS_SHIFT = 32;
+let DIR_CARDS_BYTES = 0xFFFFFFFF;
 let DIR_MISSING = -1;
 let SYS_LINE_BYTES = 2048;
 let ENV_LINE_BYTES = 400;
@@ -73,6 +76,8 @@ extern fn bus_collect(worker: i64, tick: i64, out: u8[:]) -> i64 = "shim_bus_col
 
 extern fn dir_put(id: u32, name: const u8[:]) -> bool = "shim_dir_put";
 extern fn dir_get(id: u32, out: u8[:]) -> i64 = "shim_dir_get";
+extern fn dir_card(id: u32, card: const u8[:]) -> bool = "shim_dir_card";
+extern fn dir_cards(ids: const u32[:], out: u8[:]) -> i64 = "shim_dir_cards";
 extern fn dir_remove(id: u32) = "shim_dir_remove";
 
 extern fn stats_read(out: Stats&) = "shim_stats_read";

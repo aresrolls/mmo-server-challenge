@@ -53,6 +53,7 @@ struct Settings {
     kernel: i64,
     flush_bytes: i64,
     by_slot: bool,
+    cards: bool,
 }
 
 struct Ready { worker: i64 }
@@ -233,6 +234,8 @@ fn join(c: Ctx, slot: i64, raw_name: const u8[:]) -> bool {
     p.joined = true;
     w.joined += 1;
     shim::dir_put(p.id, p.name);
+    var card: u8[shim::DIR_CARD_BYTES] = [0; shim::DIR_CARD_BYTES];
+    shim::dir_card(p.id, card[..wire::write_info(card, 0, p.id, p.name)]);
     var greeting: u8[wire::WELCOME_FIXED_SIZE + wire::NAME_MAX + wire::HOTSPOT_FRAME_SIZE] = [0; wire::WELCOME_FIXED_SIZE + wire::NAME_MAX + wire::HOTSPOT_FRAME_SIZE];
     let welcomed = wire::write_welcome(greeting, 0, p.id, w.tick, p.x, p.y, p.name);
     let end = wire::write_hotspot(greeting, welcomed, w.tick, w.spot.x as f32, w.spot.y as f32, rules::HOTSPOT_RADIUS);
@@ -384,9 +387,18 @@ fn announce(c: Ctx, slot: i64) -> bool {
     let s .= c.selection;
     var at = 0;
     var name: u8[shim::DIR_NAME_BYTES] = [0; shim::DIR_NAME_BYTES];
-    for id in s.enter_ids {
+    var named = 0;
+    while named < s.enter_ids.len {
+        if settings.cards {
+            let copied = shim::dir_cards(s.enter_ids[named..], w.frames[at..]);
+            named += copied >> shim::DIR_CARDS_SHIFT;
+            at += copied & shim::DIR_CARDS_BYTES;
+            guard named < s.enter_ids.len else { break; }
+        }
+        let id = s.enter_ids[named];
         let length = max(shim::dir_get(id, name), 0);
         at = wire::write_info(w.frames, at, id, name[..length]);
+        named += 1;
     }
     var done = 0;
     while done < s.leave_ids.len {

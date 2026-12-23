@@ -47,6 +47,61 @@ fn test_directory() {
     print("directory ok");
 }
 
+fn card_for(id: u32, size: i64) -> u8[..24] {
+    var card: u8[..24] = [];
+    for at in size { card.push(((id >> 16) * 13 + id * 7 + at * 3 + size) as! u8); }
+    return card;
+}
+
+fn test_directory_cards() {
+    var r = rng { 0xCA4D5 };
+    var ids: u32[>..] = [];
+    var sizes: i64[>..] = [];
+    for n in 2000 {
+        let id = (0x00050000 + n * 3) as u32;
+        let size = 1 + r.rand_int(shim::DIR_CARD_BYTES);
+        ids.push(id);
+        sizes.push(size);
+        assert(!shim::dir_card(id, card_for(id, size)));
+        assert(shim::dir_put(id, "someone"));
+        assert(shim::dir_card(id, card_for(id, size)));
+    }
+    assert(!shim::dir_card(ids[0], "") && !shim::dir_card(ids[0], "twenty-five bytes is over!"));
+    assert(!shim::dir_card(ids[0] + 0x00010000, "x"));
+    var out: u8[>..] = [];
+    out.resize(ids.len * shim::DIR_CARD_BYTES + 64, 0xEE);
+    var copied = shim::dir_cards(ids, out);
+    assert(copied >> shim::DIR_CARDS_SHIFT == ids.len);
+    var at = 0;
+    for id, n in ids {
+        assert(out[at..at + sizes[n]] == card_for(id, sizes[n]));
+        at += sizes[n];
+    }
+    assert(copied & shim::DIR_CARDS_BYTES == at);
+    assert(shim::dir_cards(ids[..0], out) == 0);
+    shim::dir_remove(ids[700]);
+    assert(shim::dir_put(ids[900], "renamed"));
+    assert(shim::dir_put(ids[1200] + 0x00010000, "successor"));
+    assert(shim::dir_card(ids[1200] + 0x00010000, "successor card"));
+    let stops = [700, 900, 1200];
+    var from = 0;
+    for stop in stops {
+        copied = shim::dir_cards(ids[from..], out);
+        assert(copied >> shim::DIR_CARDS_SHIFT == stop - from);
+        var name: u8[16] = [0; 16];
+        assert(shim::dir_cards(ids[stop..], out) == 0);
+        assert(stop == 900 || shim::dir_get(ids[stop], name) == shim::DIR_MISSING);
+        from = stop + 1;
+    }
+    let tail = ids[from..from + 5];
+    var bytes = 0;
+    for n in 4 { bytes += sizes[from + n]; }
+    copied = shim::dir_cards(tail, out[..bytes + shim::DIR_CARD_BYTES - 1]);
+    assert(copied >> shim::DIR_CARDS_SHIFT == 4 && copied & shim::DIR_CARDS_BYTES == bytes);
+    assert(shim::dir_cards(tail, out[..shim::DIR_CARD_BYTES - 1]) == 0);
+    print("directory cards ok: ", ids.len, " cards copied in order, stopping at a removed, a renamed and a replaced player and at a full buffer");
+}
+
 thread_fn directory_writer(worker: i64) {
     var name: u8[16] = [0; 16];
     var failures = 0;
@@ -680,6 +735,7 @@ fn main() {
         return;
     }
     test_directory();
+    test_directory_cards();
     test_directory_concurrent();
     test_loopback(true);
     test_loopback(false);

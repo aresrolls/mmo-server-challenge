@@ -159,7 +159,10 @@ that cannot be read prints as `?` at startup and as 0 in the reports.
   so readers copy a consistent tick without locks;
 - the *bus*: up to 64 KiB of event bytes per worker per tick, published and collected the
   same way. Every worker receives the same concatenation for a tick;
-- the *directory*: id to name, read when a player comes into someone's view (`INFO`).
+- the *directory*: id to name, read when a player comes into someone's view (`INFO`). Each
+  entry also keeps the player's finished `INFO` frame, written once at join, so a worker
+  fetches the frames for all the players entering one view with a single call instead of
+  looking up and formatting each name.
 
 The barrier spins briefly and then sleeps on a futex. A worker that fails to publish for two
 seconds is marked absent so that the others keep running.
@@ -406,6 +409,7 @@ both settings and compares them byte for byte per player on every tick.
 | `SUBOTA_SIMD` | the best the CPU has | distance kernels: 0 scalar Goose loops, 1 AVX2, 2 AVX-512; never above what the CPU has |
 | `SUBOTA_FLUSH_BYTES` | 65536 | bytes of built datagrams a worker queues before it hands them to `sendmmsg`, 1,024 to 1,048,576 |
 | `SUBOTA_SEND_BATCH` | 64 | most messages in one `sendmmsg` call, 1 to 256 |
+| `SUBOTA_CARDS` | 1 | 0 builds each `INFO` frame from the directory's name instead of copying the frame stored at join |
 | `SUBOTA_BY_SLOT` | 0 | non-zero serves a worker's players in slot order each tick instead of the order of the grid cells they stand in |
 | `SUBOTA_CC`, `SUBOTA_CFLAGS` | `cc`, `-O3` | C compiler and flags used by `build.sh` |
 | `GOOSE_PREFIX`, `GOOSE_BUILD_JOBS`, `GOOSE_SKIP_APT` | `/usr/local`, `nproc`, 0 | `install.sh` only |
