@@ -52,6 +52,7 @@ struct Settings {
     report: bool,
     kernel: i64,
     flush_bytes: i64,
+    by_slot: bool,
 }
 
 struct Ready { worker: i64 }
@@ -437,12 +438,22 @@ fn serve(c: Ctx, position: i64, slot: i64) {
 
 fn fan_out(c: Ctx) {
     let w .= c.world;
-    for position in c.index.row_count {
-        let id = vis::id_at(c.index, position);
-        let slot = (id & SLOT_MASK) - w.first_slot;
-        guard slot >= 0 && slot < w.players.len && w.players[slot].id == id else { continue; }
-        serve(c, position, slot);
-        if w.out_used >= settings.flush_bytes { flush(w); }
+    if settings.by_slot {
+        for slot in w.players.len {
+            guard w.players[slot].joined else { continue; }
+            let position = vis::position_of(c.index, w.players[slot].id);
+            guard position >= 0 else { continue; }
+            serve(c, position, slot);
+            if w.out_used >= settings.flush_bytes { flush(w); }
+        }
+    } else {
+        for position in c.index.row_count {
+            let id = vis::id_at(c.index, position);
+            let slot = (id & SLOT_MASK) - w.first_slot;
+            guard slot >= 0 && slot < w.players.len && w.players[slot].id == id else { continue; }
+            serve(c, position, slot);
+            if w.out_used >= settings.flush_bytes { flush(w); }
+        }
     }
     flush(w);
 }

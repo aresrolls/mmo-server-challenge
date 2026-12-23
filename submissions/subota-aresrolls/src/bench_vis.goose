@@ -52,6 +52,15 @@ struct Lap {
     checksum:    u64,
 }
 
+struct Heard { slot: u32, from: u32, size: u32 }
+
+root struct Tape {
+    bytes:  u8[>..]    = [],
+    heard:  Heard[>..] = [],
+    order:  u32[>..]   = [],
+    starts: u32[>..]   = [],
+}
+
 root struct Bench {
     movers:    Mover[>..]    = [],
     board:     vis::Row[>..] = [],
@@ -305,15 +314,16 @@ fn announce_all(c: worker::Ctx) {
     }
 }
 
-struct Way { flush_bytes: i64, batch: i64 }
+struct Way { flush_bytes: i64, batch: i64, by_slot: bool }
 
 fn way_name(way: Way) -> u8[>..] {
-    str("flush ", way.flush_bytes / 1024, " KB, batch ", way.batch)
+    str("flush ", way.flush_bytes / 1024, " KB, batch ", way.batch, if way.by_slot { ", by slot" } else { ", by cell" })
 }
 
 fn drive(c: worker::Ctx, way: Way, timed: bool, total: Path&) {
     let w .= c.world;
     worker::settings.flush_bytes = way.flush_bytes;
+    worker::settings.by_slot = way.by_slot;
     shim::send_batch_set(way.batch);
     let send_before = w.phase_ns[worker::PHASE_SEND];
     let begin = clock_ns();
@@ -348,7 +358,7 @@ fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i6
     let granted = shim::simd_set(level);
     index.vector = granted > shim::SIMD_NONE;
     forget(index);
-    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES };
+    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES, by_slot: false };
     rules::load_terrain(worker::terrain, "");
     let base = open_sockets();
     var told_world = worker::World { .. };
@@ -415,6 +425,102 @@ fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i6
     account(second, "second", second_way, second_total);
 }
 
+fn listen(tape: Tape&, scratch: u8[:], meta: shim::RecvMeta[:]) {
+    tape.bytes.clear();
+    tape.heard.clear();
+    tape.order.clear();
+    tape.starts.clear();
+    tape.starts.resize(transport::SESSION_CAPACITY + 1, 0);
+    loop {
+        let got = shim::net_recv(SINK_SOCKET, scratch, meta);
+        guard got > 0 else { break; }
+        for k in got {
+            let datagram = scratch[k * shim::RECV_SLOT_BYTES..k * shim::RECV_SLOT_BYTES + meta[k].len];
+            let slot = if datagram.len >= transport::BYE_BYTES { transport::read_u32(datagram, 1) & transport::SLOT_MASK } else { 0 };
+            tape.heard.push(Heard { slot: slot, from: tape.bytes.len as u32, size: datagram.len as u32 });
+            tape.bytes.append(datagram);
+            tape.starts[slot + 1] += 1;
+        }
+    }
+    for slot in transport::SESSION_CAPACITY { tape.starts[slot + 1] += tape.starts[slot]; }
+    tape.order.resize(tape.heard.len, 0);
+    for heard, n in tape.heard {
+        tape.order[tape.starts[heard.slot]] = n as u32;
+        tape.starts[heard.slot] += 1;
+    }
+}
+
+fn same_tapes(first: Tape&, second: Tape&) -> bool {
+    guard first.heard.len == second.heard.len else { return false; }
+    for n in first.heard.len {
+        let a = first.heard[first.order[n]];
+        let b = second.heard[second.order[n]];
+        guard a.slot == b.slot && a.size == b.size else { return false; }
+        guard first.bytes[a.from..a.from + a.size] == second.bytes[b.from..b.from + b.size] else { return false; }
+    }
+    return true;
+}
+
+fn agree(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene, level: i64, first_way: Way, second_way: Way) -> bool {
+    populate(bench, count, 0x5EED + count as u64, scene);
+    let granted = shim::simd_set(level);
+    index.vector = granted > shim::SIMD_NONE;
+    forget(index);
+    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES, by_slot: false };
+    rules::load_terrain(worker::terrain, "");
+    let base = open_sockets();
+    var first_world = worker::World { .. };
+    var first_net = transport::Transport { .. };
+    var second_world = worker::World { .. };
+    var second_net = transport::Transport { .. };
+    var game_state = game::State { .. };
+    var first_tape = Tape { .. };
+    var second_tape = Tape { .. };
+    var scratch: u8[>..] = [];
+    var meta: shim::RecvMeta[>..] = [];
+    scratch.resize(worker::RECV_BATCH * shim::RECV_SLOT_BYTES, 0);
+    meta.resize(worker::RECV_BATCH, shim::RecvMeta { 0, 0, 0 });
+    worker::prepare(first_world, 0);
+    worker::prepare(second_world, 0);
+    transport::init(first_net, 1, 2);
+    transport::init(second_net, 1, 2);
+    let first = worker::Ctx { world: first_world, net: first_net, index: index, selection: selection, game: game_state };
+    let second = worker::Ctx { world: second_world, net: second_net, index: index, selection: selection, game: game_state };
+    enlist(first, count, (base + SINK_SOCKET) as u16);
+    enlist(second, count, (base + SINK_SOCKET) as u16);
+    for n in count {
+        var name: u8[>..] = [];
+        format(name, "Bot", n);
+        shim::dir_put(mover_id(n), name);
+    }
+    var unused = Path { 0, 0, 0, 0 };
+    var datagrams = 0;
+    var bytes = 0;
+    var largest = 0;
+    var differing = 0;
+    for tick in WARMUP_TICKS + MEASURED_TICKS {
+        advance(bench, tick, scene);
+        vis::rebuild(index, bench.board);
+        first_world.tick = tick as u32;
+        second_world.tick = tick as u32;
+        drive(first, first_way, false, unused);
+        listen(first_tape, scratch, meta);
+        drive(second, second_way, false, unused);
+        listen(second_tape, scratch, meta);
+        if !same_tapes(first_tape, second_tape) { differing += 1; }
+        datagrams += first_tape.heard.len;
+        bytes += first_tape.bytes.len;
+        largest = max(largest, first_tape.heard.len);
+    }
+    var stats = shim::Stats { .. };
+    shim::stats_read(stats);
+    let whole = differing == 0 && datagrams > 0 && stats.datagrams_received == stats.datagrams_sent && stats.datagrams_dropped == 0 && stats.send_errors == 0;
+    print(if whole { "ok   " } else { "FAIL " }, "players ", count, ", swarm ", scene, ": ", way_name(first_way), " against ", way_name(second_way), ", ",
+          WARMUP_TICKS + MEASURED_TICKS, " ticks, ", differing, " differ, ", datagrams, " datagrams and ", bytes, " bytes compared per viewer, at most ",
+          largest, " datagrams in a tick, ", stats.datagrams_sent, " sent and ", stats.datagrams_received, " received");
+    return whole;
+}
+
 fn survey(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64) {
     compare(bench, index, selection, count, Scene.Standing);
     compare(bench, index, selection, count, Scene.Marching);
@@ -423,7 +529,7 @@ fn survey(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: 
 
 fn paths(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, tried: Way) {
     let best = shim::simd_supported();
-    let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES };
+    let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false };
     path(bench, index, selection, count, Scene.Standing, best, usual, tried);
     path(bench, index, selection, count, Scene.Converging, best, usual, tried);
 }
@@ -441,20 +547,33 @@ fn main() {
     bench.arena.resize(ARENA_SIZE, 0);
     var surveyed = true;
     var followed = true;
+    var checked = false;
+    var agreed = true;
     var counted = 0;
-    var tried = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES };
+    var tried = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false };
     let arguments = args();
     for n in 1..arguments.len {
         if arguments[n] == "vis" { followed = false; }
         if arguments[n] == "path" { surveyed = false; }
+        if arguments[n] == "check" { checked = true; }
+        if arguments[n] == "slot" { tried.by_slot = true; }
         tried.flush_bytes = number_after(arguments[n], "flush=", tried.flush_bytes);
         tried.batch = number_after(arguments[n], "batch=", tried.batch);
         let count, ok = parse_int(arguments[n]);
         guard ok && count > 0 && count <= vis::ROW_CAPACITY else { continue; }
         counted += 1;
+        if checked {
+            let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES, by_slot: false };
+            let best = shim::simd_supported();
+            agreed = agree(bench, index, selection, count, Scene.Standing, best, usual, tried) && agreed;
+            agreed = agree(bench, index, selection, count, Scene.Marching, best, usual, tried) && agreed;
+            agreed = agree(bench, index, selection, count, Scene.Converging, best, usual, tried) && agreed;
+            continue;
+        }
         if surveyed { survey(bench, index, selection, count); }
         if followed { paths(bench, index, selection, count, tried); }
     }
+    if !agreed { exit(1); }
     guard counted == 0 else { return; }
     if surveyed {
         compare(bench, index, selection, 13000, Scene.Standing);

@@ -386,7 +386,12 @@ sudo ./install.sh     # Goose compiler at the pinned commit, C toolchain
 programs: `goose build src/test_game.goose && ./src/test_game`, and likewise for
 `test_rules`, `test_wire`, `test_transport`, `test_vis` and `test_shim`.
 `src/bench_vis.goose` times the visibility index alone on a synthetic population, with each
-kernel the CPU has: `goose build src/bench_vis.goose && ./src/bench_vis 26000`.
+kernel the CPU has: `goose build src/bench_vis.goose && ./src/bench_vis 26000`. After that it
+drives one worker's real fan-out for the same population, sending over loopback to a socket
+nobody reads, with two settings taking turns inside every tick so they can be compared:
+`./src/bench_vis path flush=262144 batch=128 slot 26000` sets the second one (`path` skips
+the index timings). `./src/bench_vis check slot 5000` instead receives every datagram of
+both settings and compares them byte for byte per player on every tick.
 
 ### Configuration
 
@@ -401,6 +406,7 @@ kernel the CPU has: `goose build src/bench_vis.goose && ./src/bench_vis 26000`.
 | `SUBOTA_SIMD` | the best the CPU has | distance kernels: 0 scalar Goose loops, 1 AVX2, 2 AVX-512; never above what the CPU has |
 | `SUBOTA_FLUSH_BYTES` | 65536 | bytes of built datagrams a worker queues before it hands them to `sendmmsg`, 1,024 to 1,048,576 |
 | `SUBOTA_SEND_BATCH` | 64 | most messages in one `sendmmsg` call, 1 to 256 |
+| `SUBOTA_BY_SLOT` | 0 | non-zero serves a worker's players in slot order each tick instead of the order of the grid cells they stand in |
 | `SUBOTA_CC`, `SUBOTA_CFLAGS` | `cc`, `-O3` | C compiler and flags used by `build.sh` |
 | `GOOSE_PREFIX`, `GOOSE_BUILD_JOBS`, `GOOSE_SKIP_APT` | `/usr/local`, `nproc`, 0 | `install.sh` only |
 

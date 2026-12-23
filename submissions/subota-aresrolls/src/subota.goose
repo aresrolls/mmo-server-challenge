@@ -47,7 +47,7 @@ fn describe(workers: i64, batch: i64) {
     }
     format(text, "subota env | workers ", workers, " pin ", if worker::settings.pin { 1 } else { 0 },
         " simd ", SIMD_NAMES[worker::settings.kernel], " of ", SIMD_NAMES[shim::simd_supported()],
-        " flush bytes ", worker::settings.flush_bytes, " send batch ", batch, "\n");
+        " flush bytes ", worker::settings.flush_bytes, " send batch ", batch, " by slot ", if worker::settings.by_slot { 1 } else { 0 }, "\n");
     write_stderr(text);
 }
 
@@ -61,6 +61,7 @@ fn main() {
         report: number_setting("SUBOTA_REPORT", 1) != 0,
         kernel: shim::simd_set(number_setting("SUBOTA_SIMD", shim::SIMD_AVX512)),
         flush_bytes: clamp(number_setting("SUBOTA_FLUSH_BYTES", worker::FLUSH_BYTES), worker::FLUSH_BYTES_MIN, worker::FLUSH_BYTES_MAX),
+        by_slot: number_setting("SUBOTA_BY_SLOT", 0) != 0,
     };
     let terrain_path = text_setting("SUBOTA_TERRAIN", TERRAIN_FILE);
     let fault = rules::load_terrain(worker::terrain, terrain_path);
