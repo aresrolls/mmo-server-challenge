@@ -38,7 +38,7 @@ fn fail(message: const u8[:]) {
     exit(1);
 }
 
-fn describe(workers: i64) {
+fn describe(workers: i64, batch: i64) {
     var text: u8[>..] = [];
     var line: u8[shim::ENV_LINE_BYTES] = [0; shim::ENV_LINE_BYTES];
     for which in shim::ENV_LINES {
@@ -46,7 +46,8 @@ fn describe(workers: i64) {
         format(text, "subota env | ", line[..length], "\n");
     }
     format(text, "subota env | workers ", workers, " pin ", if worker::settings.pin { 1 } else { 0 },
-        " simd ", SIMD_NAMES[worker::settings.kernel], " of ", SIMD_NAMES[shim::simd_supported()], "\n");
+        " simd ", SIMD_NAMES[worker::settings.kernel], " of ", SIMD_NAMES[shim::simd_supported()],
+        " flush bytes ", worker::settings.flush_bytes, " send batch ", batch, "\n");
     write_stderr(text);
 }
 
@@ -59,12 +60,14 @@ fn main() {
         pin: number_setting("SUBOTA_PIN", 0) != 0,
         report: number_setting("SUBOTA_REPORT", 1) != 0,
         kernel: shim::simd_set(number_setting("SUBOTA_SIMD", shim::SIMD_AVX512)),
+        flush_bytes: clamp(number_setting("SUBOTA_FLUSH_BYTES", worker::FLUSH_BYTES), worker::FLUSH_BYTES_MIN, worker::FLUSH_BYTES_MAX),
     };
     let terrain_path = text_setting("SUBOTA_TERRAIN", TERRAIN_FILE);
     let fault = rules::load_terrain(worker::terrain, terrain_path);
     if fault != rules::TerrainFault.None { fail(str("terrain file ", terrain_path, " is not a valid map: ", fault)); }
     if !shim::net_open(port, worker::SOCKET_COUNT, workers) { fail(str("cannot bind UDP ports ", port, "..", port + worker::SOCKET_COUNT - 1)); }
-    if worker::settings.report { describe(workers); }
+    let batch = shim::send_batch_set(number_setting("SUBOTA_SEND_BATCH", shim::SEND_BATCH_MESSAGES));
+    if worker::settings.report { describe(workers, batch); }
     var threads: i64[>..] = [];
     for index in workers { threads.push(thread_spawn(worker::run, index)); }
     for index in workers { qget<worker::Ready>(); }

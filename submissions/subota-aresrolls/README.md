@@ -399,6 +399,8 @@ kernel the CPU has: `goose build src/bench_vis.goose && ./src/bench_vis 26000`.
 | `SUBOTA_REPORT` | 1 | 0 silences the per-phase report on stderr |
 | `SUBOTA_TERRAIN` | `terrain.txt` | terrain map to load; a missing file means the open map |
 | `SUBOTA_SIMD` | the best the CPU has | distance kernels: 0 scalar Goose loops, 1 AVX2, 2 AVX-512; never above what the CPU has |
+| `SUBOTA_FLUSH_BYTES` | 65536 | bytes of built datagrams a worker queues before it hands them to `sendmmsg`, 1,024 to 1,048,576 |
+| `SUBOTA_SEND_BATCH` | 64 | most messages in one `sendmmsg` call, 1 to 256 |
 | `SUBOTA_CC`, `SUBOTA_CFLAGS` | `cc`, `-O3` | C compiler and flags used by `build.sh` |
 | `GOOSE_PREFIX`, `GOOSE_BUILD_JOBS`, `GOOSE_SKIP_APT` | `/usr/local`, `nproc`, 0 | `install.sh` only |
 

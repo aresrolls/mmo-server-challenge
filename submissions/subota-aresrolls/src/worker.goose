@@ -24,7 +24,9 @@ let RECV_ROUNDS = 64;
 let MESSAGE_ROOM = 512;
 let TRAIN_MESSAGES_MAX = 8;
 let FLUSH_BYTES = 65536;
-let OUT_BYTES = transport::TRAIN_BYTES_MAX + 2 * FLUSH_BYTES;
+let FLUSH_BYTES_MIN = 1024;
+let FLUSH_BYTES_MAX = 1048576;
+let OUT_BYTES = transport::TRAIN_BYTES_MAX + 2 * FLUSH_BYTES_MAX;
 let LEAVE_IDS_PER_FRAME = 320;
 let LEAVE_IDS_MAX = vis::DEPARTED_CAPACITY + vis::ROW_CAPACITY;
 let FRAMES_BYTES = vis::ROW_CAPACITY * (wire::INFO_FIXED_SIZE + wire::NAME_MAX) + LEAVE_IDS_MAX * wire::LEAVE_ID_SIZE + (LEAVE_IDS_MAX / LEAVE_IDS_PER_FRAME + 1) * wire::LEAVE_HEADER_SIZE;
@@ -49,6 +51,7 @@ struct Settings {
     pin: bool,
     report: bool,
     kernel: i64,
+    flush_bytes: i64,
 }
 
 struct Ready { worker: i64 }
@@ -439,7 +442,7 @@ fn fan_out(c: Ctx) {
         let slot = (id & SLOT_MASK) - w.first_slot;
         guard slot >= 0 && slot < w.players.len && w.players[slot].id == id else { continue; }
         serve(c, position, slot);
-        if w.out_used >= FLUSH_BYTES { flush(w); }
+        if w.out_used >= settings.flush_bytes { flush(w); }
     }
     flush(w);
 }

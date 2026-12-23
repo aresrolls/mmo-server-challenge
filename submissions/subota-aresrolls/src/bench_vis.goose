@@ -257,14 +257,10 @@ fn compare(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
 }
 
 struct Path {
-    select_ns:   i64,
-    announce_ns: i64,
-    fan_ns:      i64,
-    send_ns:     i64,
-    worst_ns:    i64,
-    worst_send:  i64,
-    records:     i64,
-    bytes:       i64,
+    fan_ns:     i64,
+    send_ns:    i64,
+    worst_ns:   i64,
+    worst_send: i64,
 }
 
 fn open_sockets() -> i64 {
@@ -309,77 +305,133 @@ fn announce_all(c: worker::Ctx) {
     }
 }
 
-fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene, level: i64) {
+struct Way { flush_bytes: i64, batch: i64 }
+
+fn way_name(way: Way) -> u8[>..] {
+    str("flush ", way.flush_bytes / 1024, " KB, batch ", way.batch)
+}
+
+fn drive(c: worker::Ctx, way: Way, timed: bool, total: Path&) {
+    let w .= c.world;
+    worker::settings.flush_bytes = way.flush_bytes;
+    shim::send_batch_set(way.batch);
+    let send_before = w.phase_ns[worker::PHASE_SEND];
+    let begin = clock_ns();
+    worker::fan_out(c);
+    let fanned = clock_ns() - begin;
+    settle(c);
+    guard timed else {
+        w.records_sent = 0;
+        w.bytes_built = 0;
+        return;
+    }
+    let sending = w.phase_ns[worker::PHASE_SEND] - send_before;
+    total.fan_ns += fanned;
+    total.send_ns += sending;
+    if fanned > total.worst_ns {
+        total.worst_ns = fanned;
+        total.worst_send = sending;
+    }
+}
+
+fn account(c: worker::Ctx, lane: const u8[:], way: Way, total: Path) {
+    let w .= c.world;
+    let ticks = MEASURED_TICKS as f64 * 1.0e6;
+    print("  ", lane, " ", way_name(way), ": fan-out ", fixed(total.fan_ns / ticks, 3), " ms/tick of which build ", fixed((total.fan_ns - total.send_ns) / ticks, 3),
+          " and send ", fixed(total.send_ns / ticks, 3), ", worst tick ", fixed(total.worst_ns / 1.0e6, 3), " ms of which send ", fixed(total.worst_send / 1.0e6, 3),
+          ", ", w.records_sent / MEASURED_TICKS, " records/tick, ", w.bytes_built / MEASURED_TICKS / 1024, " KB/tick built, ",
+          transport::live_count(c.net), " of ", w.players.len, " viewers still connected");
+}
+
+fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene, level: i64, first_way: Way, second_way: Way) {
     populate(bench, count, 0x5EED + count as u64, scene);
     let granted = shim::simd_set(level);
     index.vector = granted > shim::SIMD_NONE;
     forget(index);
-    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted };
+    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted, flush_bytes: worker::FLUSH_BYTES };
     rules::load_terrain(worker::terrain, "");
     let base = open_sockets();
     var told_world = worker::World { .. };
     var told_net = transport::Transport { .. };
-    var sent_world = worker::World { .. };
-    var sent_net = transport::Transport { .. };
+    var first_world = worker::World { .. };
+    var first_net = transport::Transport { .. };
+    var second_world = worker::World { .. };
+    var second_net = transport::Transport { .. };
     var game_state = game::State { .. };
     worker::prepare(told_world, 0);
-    worker::prepare(sent_world, 0);
+    worker::prepare(first_world, 0);
+    worker::prepare(second_world, 0);
     transport::init(told_net, 1, 2);
-    transport::init(sent_net, 1, 2);
+    transport::init(first_net, 1, 2);
+    transport::init(second_net, 1, 2);
     let told = worker::Ctx { world: told_world, net: told_net, index: index, selection: selection, game: game_state };
-    let sent = worker::Ctx { world: sent_world, net: sent_net, index: index, selection: selection, game: game_state };
+    let first = worker::Ctx { world: first_world, net: first_net, index: index, selection: selection, game: game_state };
+    let second = worker::Ctx { world: second_world, net: second_net, index: index, selection: selection, game: game_state };
     enlist(told, count, (base + SINK_SOCKET) as u16);
-    enlist(sent, count, (base + SINK_SOCKET) as u16);
+    enlist(first, count, (base + SINK_SOCKET) as u16);
+    enlist(second, count, (base + SINK_SOCKET) as u16);
     for n in count {
         var name: u8[>..] = [];
         format(name, "Bot", n);
         shim::dir_put(mover_id(n), name);
     }
-    var total = Path { 0, 0, 0, 0, 0, 0, 0, 0 };
+    var select_ns = 0;
+    var announce_ns = 0;
+    var first_total = Path { 0, 0, 0, 0 };
+    var second_total = Path { 0, 0, 0, 0 };
     var glance = empty_lap();
     for tick in WARMUP_TICKS + MEASURED_TICKS {
         advance(bench, tick, scene);
         vis::rebuild(index, bench.board);
         told_world.tick = tick as u32;
-        sent_world.tick = tick as u32;
+        first_world.tick = tick as u32;
+        second_world.tick = tick as u32;
+        let timed = tick >= WARMUP_TICKS;
         let begin = clock_ns();
         sweep(bench, index, selection, true, false, glance);
         let selected = clock_ns();
         announce_all(told);
         let announced = clock_ns();
         settle(told);
-        let send_before = sent_world.phase_ns[worker::PHASE_SEND];
-        let fan_begin = clock_ns();
-        worker::fan_out(sent);
-        let fanned = clock_ns() - fan_begin;
-        settle(sent);
-        guard tick >= WARMUP_TICKS else {
-            sent_world.records_sent = 0;
-            sent_world.bytes_built = 0;
-            continue;
+        if timed {
+            select_ns += selected - begin;
+            announce_ns += announced - selected;
         }
-        let sending = sent_world.phase_ns[worker::PHASE_SEND] - send_before;
-        total.select_ns += selected - begin;
-        total.announce_ns += announced - selected;
-        total.fan_ns += fanned;
-        total.send_ns += sending;
-        if fanned > total.worst_ns {
-            total.worst_ns = fanned;
-            total.worst_send = sending;
+        if tick % 2 == 0 {
+            drive(first, first_way, timed, first_total);
+            drive(second, second_way, timed, second_total);
+        } else {
+            drive(second, second_way, timed, second_total);
+            drive(first, first_way, timed, first_total);
         }
     }
-    total.records = sent_world.records_sent;
-    total.bytes = sent_world.bytes_built;
     var stats = shim::Stats { .. };
     shim::stats_read(stats);
     let ticks = MEASURED_TICKS as f64 * 1.0e6;
-    print("players ", count, ", swarm ", scene, ", kernel ", if index.vector { KERNEL_NAMES[granted] } else { "scalar" }, ", worker path for ",
-          sent_world.players.len, " viewers, ", transport::live_count(sent_net), " still connected");
-    print("  select ", fixed(total.select_ns / ticks, 3), " ms/tick, select + announce ", fixed(total.announce_ns / ticks, 3),
-          " ms/tick, fan-out ", fixed(total.fan_ns / ticks, 3), " ms/tick of which build ", fixed((total.fan_ns - total.send_ns) / ticks, 3),
-          " and send ", fixed(total.send_ns / ticks, 3), ", worst tick ", fixed(total.worst_ns / 1.0e6, 3), " ms of which send ", fixed(total.worst_send / 1.0e6, 3));
-    print("  ", total.records / MEASURED_TICKS, " records/tick, ", total.bytes / MEASURED_TICKS / 1024, " KB/tick built, ",
+    print("players ", count, ", swarm ", scene, ", kernel ", if index.vector { KERNEL_NAMES[granted] } else { "scalar" }, ", worker path: select ",
+          fixed(select_ns / ticks, 3), " ms/tick, select + announce ", fixed(announce_ns / ticks, 3), " ms/tick, ",
           stats.datagrams_sent, " datagrams sent, ", stats.datagrams_dropped, " dropped, ", stats.send_errors, " send errors, gso ", stats.gso_active);
+    account(first, "first", first_way, first_total);
+    account(second, "second", second_way, second_total);
+}
+
+fn survey(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64) {
+    compare(bench, index, selection, count, Scene.Standing);
+    compare(bench, index, selection, count, Scene.Marching);
+    compare(bench, index, selection, count, Scene.Converging);
+}
+
+fn paths(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, tried: Way) {
+    let best = shim::simd_supported();
+    let usual = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES };
+    path(bench, index, selection, count, Scene.Standing, best, usual, tried);
+    path(bench, index, selection, count, Scene.Converging, best, usual, tried);
+}
+
+fn number_after(argument: const u8[:], prefix: const u8[:], fallback: i64) -> i64 {
+    guard starts_with(argument, prefix) else { return fallback; }
+    let value, ok = parse_int(argument[prefix.len..]);
+    if ok { value } else { fallback }
 }
 
 fn main() {
@@ -387,23 +439,26 @@ fn main() {
     var index = vis::Index { .. };
     var selection = vis::Selection { .. };
     bench.arena.resize(ARENA_SIZE, 0);
+    var surveyed = true;
+    var followed = true;
+    var counted = 0;
+    var tried = Way { flush_bytes: worker::FLUSH_BYTES, batch: shim::SEND_BATCH_MESSAGES };
     let arguments = args();
-    if arguments.len > 1 {
-        for n in 1..arguments.len {
-            let count, ok = parse_int(arguments[n]);
-            guard ok && count > 0 && count <= vis::ROW_CAPACITY else { continue; }
-            compare(bench, index, selection, count, Scene.Standing);
-            compare(bench, index, selection, count, Scene.Marching);
-            compare(bench, index, selection, count, Scene.Converging);
-            path(bench, index, selection, count, Scene.Standing, shim::simd_supported());
-            path(bench, index, selection, count, Scene.Converging, shim::simd_supported());
-        }
-    } else {
-        compare(bench, index, selection, 13000, Scene.Standing);
-        compare(bench, index, selection, 26000, Scene.Standing);
-        compare(bench, index, selection, 26000, Scene.Marching);
-        compare(bench, index, selection, 26000, Scene.Converging);
-        path(bench, index, selection, 26000, Scene.Standing, shim::simd_supported());
-        path(bench, index, selection, 26000, Scene.Converging, shim::simd_supported());
+    for n in 1..arguments.len {
+        if arguments[n] == "vis" { followed = false; }
+        if arguments[n] == "path" { surveyed = false; }
+        tried.flush_bytes = number_after(arguments[n], "flush=", tried.flush_bytes);
+        tried.batch = number_after(arguments[n], "batch=", tried.batch);
+        let count, ok = parse_int(arguments[n]);
+        guard ok && count > 0 && count <= vis::ROW_CAPACITY else { continue; }
+        counted += 1;
+        if surveyed { survey(bench, index, selection, count); }
+        if followed { paths(bench, index, selection, count, tried); }
     }
+    guard counted == 0 else { return; }
+    if surveyed {
+        compare(bench, index, selection, 13000, Scene.Standing);
+        survey(bench, index, selection, 26000);
+    }
+    if followed { paths(bench, index, selection, 26000, tried); }
 }

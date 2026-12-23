@@ -38,6 +38,7 @@ enum {
     CACHE_LINE = 64,
     RECV_SLOT_BYTES = 1500,
     SYSCALL_BATCH = 64,
+    SEND_BATCH_MAX = 256,
     SOCKET_BUFFER_BYTES = 32 << 20,
     MAX_UDP_PAYLOAD = 65507,
     MAX_GSO_SEGMENTS = 64,
@@ -174,6 +175,7 @@ static directory_entry directory[DIRECTORY_ENTRIES];
 static int socket_count;
 static int worker_count = 1;
 static _Atomic int gso_active;
+static _Atomic int send_batch = SYSCALL_BATCH;
 static counter gso_fallbacks;
 static counter ticks_skipped;
 static _Atomic int64_t clock_origin_ns;
@@ -324,6 +326,12 @@ void shim_gso_set(bool active) {
     atomic_store(&gso_active, active ? 1 : 0);
 }
 
+int64_t shim_send_batch_set(int64_t messages) {
+    int batch = messages < 1 ? 1 : messages > SEND_BATCH_MAX ? SEND_BATCH_MAX : (int)messages;
+    atomic_store(&send_batch, batch);
+    return batch;
+}
+
 int64_t shim_net_recv(int64_t socket_index, byte_slice buf, recv_meta_slice meta) {
     if (!socket_valid(socket_index)) return 0;
     socket_state *sock = &sockets[socket_index];
@@ -420,15 +428,16 @@ int64_t shim_net_send(int64_t socket_index, const_byte_slice buf, send_msg_slice
     uint64_t dropped_datagrams = 0;
     uint64_t errors = 0;
     while (cursor.message < msgs.len) {
-        struct mmsghdr headers[SYSCALL_BATCH];
-        struct iovec vectors[SYSCALL_BATCH];
-        struct sockaddr_in peers[SYSCALL_BATCH];
-        segment_control controls[SYSCALL_BATCH];
-        send_cursor starts[SYSCALL_BATCH + 1];
+        struct mmsghdr headers[SEND_BATCH_MAX];
+        struct iovec vectors[SEND_BATCH_MAX];
+        struct sockaddr_in peers[SEND_BATCH_MAX];
+        segment_control controls[SEND_BATCH_MAX];
+        send_cursor starts[SEND_BATCH_MAX + 1];
+        int batch = atomic_load_explicit(&send_batch, memory_order_relaxed);
         bool use_gso = atomic_load_explicit(&gso_active, memory_order_relaxed) != 0;
         send_cursor fill = cursor;
         int prepared = 0;
-        while (prepared < SYSCALL_BATCH && fill.message < msgs.len) {
+        while (prepared < batch && fill.message < msgs.len) {
             const send_msg *message = &msgs.data[fill.message];
             if (!message_valid(message, buf.len)) {
                 if (prepared > 0) break;

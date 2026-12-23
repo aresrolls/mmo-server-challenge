@@ -5,6 +5,7 @@ let MAX_SOCKETS = 16;
 let MAX_WORKERS = 16;
 let RECV_SLOT_BYTES = 1500;
 let SEND_BATCH_MESSAGES = 64;
+let SEND_BATCH_MAX = 256;
 let TICK_NS = 50000000;
 let BOARD_ROWS_PER_WORKER = 40000;
 let BUS_BYTES_PER_WORKER = 65536;
@@ -54,6 +55,7 @@ extern fn net_open(base_port: i64, sockets: i64, workers: i64) -> bool = "shim_n
 extern fn net_recv(socket_index: i64, buf: u8[:], meta: RecvMeta[:]) -> i64 = "shim_net_recv";
 extern fn net_send(socket_index: i64, buf: const u8[:], msgs: const SendMsg[:]) -> i64 = "shim_net_send";
 extern fn gso_set(active: bool) = "shim_gso_set";
+extern fn send_batch_set(messages: i64) -> i64 = "shim_send_batch_set";
 
 extern fn workers_set(count: i64) = "shim_workers_set";
 extern fn worker_pin(cpu: i64) -> bool = "shim_worker_pin";

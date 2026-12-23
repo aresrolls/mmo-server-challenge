@@ -142,6 +142,38 @@ fn test_loopback(use_gso: bool) {
           " bytes=", after.bytes_received - before.bytes_received);
 }
 
+fn test_send_batch() {
+    let base = open_sockets(BARRIER_WORKERS);
+    assert(shim::send_batch_set(0) == 1 && shim::send_batch_set(100000) == shim::SEND_BATCH_MAX);
+    let messages = 300;
+    let length = 40;
+    var out: u8[>..] = [];
+    var msgs: shim::SendMsg[>..] = [];
+    for message in messages {
+        let off = out.len;
+        for at in length { out.push(pattern_byte(message, at)); }
+        msgs.push(shim::SendMsg { addr: LOOPBACK, port: (base + 1) as u16, seg: 0, off: off as u32, len: length as u32 });
+    }
+    var buf: u8[>..] = [];
+    buf.resize(messages * shim::RECV_SLOT_BYTES, 0);
+    var meta: shim::RecvMeta[>..] = [];
+    meta.resize(messages, shim::RecvMeta { addr: 0, port: 0, len: 0 });
+    let batches = [1, 7, shim::SEND_BATCH_MESSAGES, shim::SEND_BATCH_MAX];
+    for batch in batches {
+        assert(shim::send_batch_set(batch) == batch);
+        assert(shim::net_send(0, out, msgs) == messages);
+        sleep_ms(20);
+        assert(shim::net_recv(1, buf, meta) == messages);
+        for k in messages {
+            assert(meta[k].len == length);
+            let slot = buf[k * shim::RECV_SLOT_BYTES .. k * shim::RECV_SLOT_BYTES + length];
+            for b, at in slot { assert(b == pattern_byte(k, at)); }
+        }
+    }
+    shim::send_batch_set(shim::SEND_BATCH_MESSAGES);
+    print("send batch ok: ", batches.len, " batch sizes deliver ", messages, " messages in order");
+}
+
 fn rows_for(worker: i64, tick: i64) -> i64 {
     BARRIER_ROWS + worker * 97 + tick % 11
 }
@@ -651,6 +683,7 @@ fn main() {
     test_directory_concurrent();
     test_loopback(true);
     test_loopback(false);
+    test_send_batch();
     test_barrier();
     test_board_capacity();
     test_cadence();
