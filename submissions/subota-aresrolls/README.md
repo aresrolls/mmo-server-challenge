@@ -392,9 +392,10 @@ programs: `goose build src/test_game.goose && ./src/test_game`, and likewise for
 kernel the CPU has: `goose build src/bench_vis.goose && ./src/bench_vis 26000`. After that it
 drives one worker's real fan-out for the same population, sending over loopback to a socket
 nobody reads, with two settings taking turns inside every tick so they can be compared:
-`./src/bench_vis path flush=262144 batch=128 slot 26000` sets the second one (`path` skips
-the index timings). `./src/bench_vis check slot 5000` instead receives every datagram of
-both settings and compares them byte for byte per player on every tick.
+`./src/bench_vis path flush=262144 batch=128 slot names 26000` sets the second one (`path`
+skips the index timings; `names` turns `SUBOTA_CARDS` off). `./src/bench_vis check names 5000`
+instead receives every datagram of both settings and compares them byte for byte per player
+on every tick, with every fifth player left without a stored `INFO` frame.
 
 ### Configuration
 

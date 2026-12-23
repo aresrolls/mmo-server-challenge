@@ -26,6 +26,7 @@ let PORT_FIRST = 43000;
 let PORT_STEP = 100;
 let PORT_TRIES = 20;
 let SINK_SOCKET = 1;
+let CARDLESS_EVERY = 5;
 
 enum Scene { Standing, Marching, Converging }
 
@@ -295,10 +296,10 @@ fn enlist(c: worker::Ctx, count: i64, sink: u16) {
     }
 }
 
-fn enroll(id: u32, name: const u8[:]) {
+fn enroll(id: u32, name: const u8[:], carded: bool) {
     var card: u8[shim::DIR_CARD_BYTES] = [0; shim::DIR_CARD_BYTES];
     shim::dir_put(id, name);
-    shim::dir_card(id, card[..wire::write_info(card, 0, id, name)]);
+    if carded { shim::dir_card(id, card[..wire::write_info(card, 0, id, name)]); }
 }
 
 fn settle(c: worker::Ctx) {
@@ -392,7 +393,7 @@ fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i6
     for n in count {
         var name: u8[>..] = [];
         format(name, "Bot", n);
-        enroll(mover_id(n), name);
+        enroll(mover_id(n), name, true);
     }
     var select_ns = 0;
     var announce_ns = 0;
@@ -500,7 +501,7 @@ fn agree(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i
     for n in count {
         var name: u8[>..] = [];
         format(name, "Bot", n);
-        enroll(mover_id(n), name);
+        enroll(mover_id(n), name, n % CARDLESS_EVERY != 0);
     }
     var unused = Path { 0, 0, 0, 0 };
     var datagrams = 0;
