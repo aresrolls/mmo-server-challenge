@@ -3,6 +3,10 @@ import math;
 import os;
 import shim;
 import vis;
+import rules;
+import transport;
+import game;
+import worker;
 
 let WORLD = 10000.0;
 let STEP = 5.0;
@@ -15,6 +19,12 @@ let MEASURED_TICKS = 24;
 let JOIN_WAVES = 4;
 let ARENA_SIZE = 32 * 1024 * 1024;
 let TICKS_PER_SECOND = 20;
+let WORKER_SLOTS = 65536 / WORKER_COUNT;
+let LOOPBACK: u32 = 0x7F000001;
+let PORT_FIRST = 43000;
+let PORT_STEP = 100;
+let PORT_TRIES = 20;
+let SINK_SOCKET = 1;
 
 enum Scene { Standing, Marching, Converging }
 
@@ -34,6 +44,7 @@ struct Lap {
     records:     i64,
     bytes:       i64,
     runs:        i64,
+    whole:       i64,
     loose:       i64,
     enters:      i64,
     leaves:      i64,
@@ -47,6 +58,10 @@ root struct Bench {
     arena:     u8[>..]       = [],
     scattered: u32[>..]      = [],
     arena_at:  i64           = 0,
+}
+
+fn mover_id(n: i64) -> u32 {
+    (((n % 7 + 1) << 16) | ((n % WORKER_COUNT) * WORKER_SLOTS + n / WORKER_COUNT)) as u32
 }
 
 fn populate(bench: Bench&, count: i64, seed: u64, scene: Scene) {
@@ -75,7 +90,7 @@ fn populate(bench: Bench&, count: i64, seed: u64, scene: Scene) {
             }
         }
         bench.movers.push(Mover {
-            id:      (((n % 7 + 1) << 16) | n) as u32,
+            id:      mover_id(n),
             wanders: role < 4,
             swarms:  role >= 4 && role < 8,
             wave:    r.rand_int(JOIN_WAVES),
@@ -128,13 +143,26 @@ fn advance(bench: Bench&, tick: i64, scene: Scene) {
 
 let KERNEL_NAMES = ["scalar", "avx2", "avx512"];
 
-fn serves(id: u32) -> bool { (id & vis::SLOT_MASK) % WORKER_COUNT == 0 }
+fn serves(id: u32) -> bool { (id & vis::SLOT_MASK) < WORKER_SLOTS }
+
+fn whole_segment_records(selection: vis::Selection&) -> i64 {
+    var whole = 0;
+    var at = 0;
+    for run in selection.runs {
+        let first = (at + transport::SEGMENT_RECORDS - 1) / transport::SEGMENT_RECORDS;
+        let last = (at + run.count) / transport::SEGMENT_RECORDS;
+        if last > first { whole += (last - first) * transport::SEGMENT_RECORDS; }
+        at += run.count;
+    }
+    return whole;
+}
 
 fn serve(bench: Bench&, index: vis::Index&, selection: vis::Selection&, position: i64, copies: bool, lap: Lap&) {
     vis::select(index, position, selection);
     lap.viewers += 1;
     lap.records += selection.record_total;
     lap.runs += selection.runs.len;
+    lap.whole += whole_segment_records(selection);
     lap.loose += selection.loose_count;
     lap.enters += selection.enter_ids.len;
     lap.leaves += selection.leave_ids.len;
@@ -169,6 +197,7 @@ fn report(label: const u8[:], lap: Lap, ticks: i64) {
           lap.records / ticks, " records/tick, ", lap.viewers / ticks, " viewers/tick, ",
           fixed(lap.runs as f64 / max(lap.viewers, 1), 1), " runs/viewer, ",
           fixed(100.0 * lap.loose / max(lap.records, 1), 1), "% loose, ",
+          fixed(100.0 * lap.whole / max(lap.records, 1), 1), "% in whole datagrams of one run, ",
           lap.enters / ticks, " INFO/tick, ", lap.leaves / ticks, " LEAVE/tick");
 }
 
@@ -178,16 +207,20 @@ fn fixed(value: f64, decimals: i64) -> u8[..32] {
     return text;
 }
 
-fn empty_lap() -> Lap { Lap { 0, 0, 0, 0, 0, 0, 0, 0, 0 } }
+fn empty_lap() -> Lap { Lap { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } }
+
+fn forget(index: vis::Index&) {
+    index.epoch = -1;
+    index.previous_ids.clear();
+    index.departed.clear();
+    for &id in index.history_ids { id = vis::NO_ID; }
+}
 
 fn measure(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene, level: i64) {
     populate(bench, count, 0x5EED + count as u64, scene);
     let granted = shim::simd_set(level);
     index.vector = granted > shim::SIMD_NONE;
-    index.epoch = -1;
-    index.previous_ids.clear();
-    index.departed.clear();
-    for &id in index.history_ids { id = vis::NO_ID; }
+    forget(index);
     bench.scattered.clear();
     for mover in bench.movers { if serves(mover.id) { bench.scattered.push(mover.id); } }
     var build_ns = 0;
@@ -223,6 +256,132 @@ fn compare(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count:
     for level in 1..best + 1 { measure(bench, index, selection, count, scene, level); }
 }
 
+struct Path {
+    select_ns:   i64,
+    announce_ns: i64,
+    fan_ns:      i64,
+    send_ns:     i64,
+    worst_ns:    i64,
+    worst_send:  i64,
+    records:     i64,
+    bytes:       i64,
+}
+
+fn open_sockets() -> i64 {
+    for attempt in PORT_TRIES {
+        let base = PORT_FIRST + attempt * PORT_STEP;
+        if shim::net_open(base, shim::MAX_SOCKETS, WORKER_COUNT) { return base; }
+    }
+    abort("no free port range for the benchmark sockets");
+}
+
+fn enlist(c: worker::Ctx, count: i64, sink: u16) {
+    let w .= c.world;
+    for slot in (count + WORKER_COUNT - 1) / WORKER_COUNT {
+        let opened = transport::session_open(c.net, 0, LOOPBACK, sink, slot as u64);
+        assert(opened == slot);
+        w.players.push(worker::Player { .. });
+        let p .= w.players[slot];
+        p.id = mover_id(slot * WORKER_COUNT);
+        p.present = true;
+        p.joined = true;
+        p.socket = (slot % w.sockets) as! u8;
+    }
+}
+
+fn settle(c: worker::Ctx) {
+    for slot in c.net.sessions.len {
+        let s .= c.net.sessions[slot];
+        guard s.live else { continue; }
+        if s.open_bytes > 0 { transport::seal(c.net, slot); }
+        transport::acknowledge(c.net, slot, s.send_first + s.unacked);
+    }
+}
+
+fn announce_all(c: worker::Ctx) {
+    let w .= c.world;
+    for position in c.index.row_count {
+        let id = vis::id_at(c.index, position);
+        let slot: i64 = id & vis::SLOT_MASK;
+        guard slot < w.players.len && w.players[slot].id == id else { continue; }
+        vis::select(c.index, position, c.selection);
+        if c.selection.enter_ids.len + c.selection.leave_ids.len > 0 { worker::announce(c, slot); }
+    }
+}
+
+fn path(bench: Bench&, index: vis::Index&, selection: vis::Selection&, count: i64, scene: Scene, level: i64) {
+    populate(bench, count, 0x5EED + count as u64, scene);
+    let granted = shim::simd_set(level);
+    index.vector = granted > shim::SIMD_NONE;
+    forget(index);
+    worker::settings = worker::Settings { workers: WORKER_COUNT, seed: 42, pin: false, report: false, kernel: granted };
+    rules::load_terrain(worker::terrain, "");
+    let base = open_sockets();
+    var told_world = worker::World { .. };
+    var told_net = transport::Transport { .. };
+    var sent_world = worker::World { .. };
+    var sent_net = transport::Transport { .. };
+    var game_state = game::State { .. };
+    worker::prepare(told_world, 0);
+    worker::prepare(sent_world, 0);
+    transport::init(told_net, 1, 2);
+    transport::init(sent_net, 1, 2);
+    let told = worker::Ctx { world: told_world, net: told_net, index: index, selection: selection, game: game_state };
+    let sent = worker::Ctx { world: sent_world, net: sent_net, index: index, selection: selection, game: game_state };
+    enlist(told, count, (base + SINK_SOCKET) as u16);
+    enlist(sent, count, (base + SINK_SOCKET) as u16);
+    for n in count {
+        var name: u8[>..] = [];
+        format(name, "Bot", n);
+        shim::dir_put(mover_id(n), name);
+    }
+    var total = Path { 0, 0, 0, 0, 0, 0, 0, 0 };
+    var glance = empty_lap();
+    for tick in WARMUP_TICKS + MEASURED_TICKS {
+        advance(bench, tick, scene);
+        vis::rebuild(index, bench.board);
+        told_world.tick = tick as u32;
+        sent_world.tick = tick as u32;
+        let begin = clock_ns();
+        sweep(bench, index, selection, true, false, glance);
+        let selected = clock_ns();
+        announce_all(told);
+        let announced = clock_ns();
+        settle(told);
+        let send_before = sent_world.phase_ns[worker::PHASE_SEND];
+        let fan_begin = clock_ns();
+        worker::fan_out(sent);
+        let fanned = clock_ns() - fan_begin;
+        settle(sent);
+        guard tick >= WARMUP_TICKS else {
+            sent_world.records_sent = 0;
+            sent_world.bytes_built = 0;
+            continue;
+        }
+        let sending = sent_world.phase_ns[worker::PHASE_SEND] - send_before;
+        total.select_ns += selected - begin;
+        total.announce_ns += announced - selected;
+        total.fan_ns += fanned;
+        total.send_ns += sending;
+        if fanned > total.worst_ns {
+            total.worst_ns = fanned;
+            total.worst_send = sending;
+        }
+    }
+    total.records = sent_world.records_sent;
+    total.bytes = sent_world.bytes_built;
+    var stats = shim::Stats { .. };
+    shim::stats_read(stats);
+    let ticks = MEASURED_TICKS as f64 * 1.0e6;
+    print("players ", count, ", swarm ", scene, ", kernel ", if index.vector { KERNEL_NAMES[granted] } else { "scalar" }, ", worker path for ",
+          sent_world.players.len, " viewers, ", transport::live_count(sent_net), " still connected");
+    print("  select ", fixed(total.select_ns / ticks, 3), " ms/tick, select + announce ", fixed(total.announce_ns / ticks, 3),
+          " ms/tick, fan-out ", fixed(total.fan_ns / ticks, 3), " ms/tick of which build ", fixed((total.fan_ns - total.send_ns) / ticks, 3),
+          " and send ", fixed(total.send_ns / ticks, 3), ", worst tick ", fixed(total.worst_ns / 1.0e6, 3), " ms of which send ", fixed(total.worst_send / 1.0e6, 3));
+    print("  ", total.records / MEASURED_TICKS, " records/tick, ", total.bytes / MEASURED_TICKS / 1024, " KB/tick built, ",
+          stats.datagrams_sent, " datagrams sent, ", stats.datagrams_dropped, " dropped, ", stats.send_errors, " send errors, gso ", stats.gso_active);
+}
+
 fn main() {
     var bench = Bench { .. };
     var index = vis::Index { .. };
@@ -236,11 +395,15 @@ fn main() {
             compare(bench, index, selection, count, Scene.Standing);
             compare(bench, index, selection, count, Scene.Marching);
             compare(bench, index, selection, count, Scene.Converging);
+            path(bench, index, selection, count, Scene.Standing, shim::simd_supported());
+            path(bench, index, selection, count, Scene.Converging, shim::simd_supported());
         }
     } else {
         compare(bench, index, selection, 13000, Scene.Standing);
         compare(bench, index, selection, 26000, Scene.Standing);
         compare(bench, index, selection, 26000, Scene.Marching);
         compare(bench, index, selection, 26000, Scene.Converging);
+        path(bench, index, selection, 26000, Scene.Standing, shim::simd_supported());
+        path(bench, index, selection, 26000, Scene.Converging, shim::simd_supported());
     }
 }
